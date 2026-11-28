@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from trace_verify._checkpoint import (
     CheckpointRecord,
+    _validate_consistency_proof,
     _validate_checkpoint_fields,
     verify_checkpoint_chain,
     verify_checkpoint_link,
@@ -246,10 +247,10 @@ class TestCheckpointRecord(unittest.TestCase):
         size_b_msg = r"size_b=\S+ does not match checkpoint mmr_size="
         bounds_msg = r"0 <= size_a <= size_b"
         for label, sizes, message in (
-            ("size_a_ahead_of_prev_size", {"size_a": prev_size + 1}, size_a_msg),
+            ("size_a_ahead_of_prev_size", {"size_a": mmr_size}, size_a_msg),
             ("size_a_behind_prev_size", {"size_a": prev_size - 1}, size_a_msg),
             ("size_b_ahead_of_mmr_size", {"size_b": mmr_size + 1}, size_b_msg),
-            ("size_b_behind_mmr_size", {"size_b": mmr_size - 1}, size_b_msg),
+            ("size_b_behind_mmr_size", {"size_b": prev_size}, size_b_msg),
             ("negative_size_a", {"size_a": -1}, bounds_msg),
             ("negative_size_b", {"size_b": -mmr_size}, bounds_msg),
             ("reversed_sizes", {"size_a": mmr_size, "size_b": prev_size}, bounds_msg),
@@ -272,7 +273,7 @@ class TestCheckpointRecord(unittest.TestCase):
         valid_cp = _signed_continuation_checkpoint()
         base = valid_cp.to_dict()
         for label, key, value, message in (
-            ("size_a", "size_a", valid_cp.prev_size + 1, "does not match checkpoint prev_size"),
+            ("size_a", "size_a", valid_cp.mmr_size, "does not match checkpoint prev_size"),
             ("size_b", "size_b", valid_cp.mmr_size + 1, "does not match checkpoint mmr_size"),
         ):
             with self.subTest(case=label):
@@ -289,6 +290,51 @@ class TestCheckpointRecord(unittest.TestCase):
         ok, errs = verify_checkpoint_chain([cp])
         self.assertFalse(ok)
         self.assertTrue(errs)
+
+    def _assert_signed_rejected_from_dict_offline_and_chain(self, cp, message):
+        self.assertTrue(_signature_verifies(cp))
+        with self.assertRaisesRegex(ValueError, message):
+            CheckpointRecord.from_dict(cp.to_dict())
+        self.assertFalse(verify_checkpoint_signature_offline(cp))
+        ok, errs = verify_checkpoint_chain([cp])
+        self.assertFalse(ok)
+        self.assertTrue(errs)
+
+    def test_signed_invalid_mmr_node_counts_rejected_across_all_verifiers(self):
+        valid_continuation = _signed_continuation_checkpoint()
+        bad_prev_size = _signed_continuation_checkpoint(
+            prev_size=2,
+            consistency_proof=replace(valid_continuation.consistency_proof, size_a=2),
+        )
+        bad_mmr_size = _signed_checkpoint(mmr_size=2)
+        for label, cp in (
+            ("invalid_mmr_size", bad_mmr_size),
+            ("invalid_prev_size", bad_prev_size),
+        ):
+            with self.subTest(case=label):
+                self._assert_signed_rejected_from_dict_offline_and_chain(
+                    cp, "valid MMR node count"
+                )
+
+    def test_validate_consistency_proof_rejects_invalid_mmr_node_counts(self):
+        valid_cp = _signed_continuation_checkpoint()
+        proof = valid_cp.consistency_proof
+        with self.assertRaisesRegex(
+            ValueError, "size_a must be a valid MMR node count when non-zero"
+        ):
+            _validate_consistency_proof(
+                replace(proof, size_a=2),
+                prev_size=2,
+                mmr_size=proof.size_b,
+            )
+        with self.assertRaisesRegex(
+            ValueError, "size_b must be a valid MMR node count"
+        ):
+            _validate_consistency_proof(
+                replace(proof, size_b=5),
+                prev_size=proof.size_a,
+                mmr_size=5,
+            )
 
     def test_direct_checkpoint_with_malformed_consistency_proof_rejected(self):
         valid_cp = _signed_continuation_checkpoint()

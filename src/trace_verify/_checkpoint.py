@@ -92,6 +92,14 @@ _HEX_32_RE = re.compile(r"^[0-9a-f]{64}$")
 _HEX_64_RE = re.compile(r"^[0-9a-f]{128}$")
 
 
+def _is_valid_mmr_size(size: int) -> bool:
+    try:
+        _mmr.peaks(size)
+    except _mmr.InvalidArgumentError:
+        return False
+    return True
+
+
 def _field_type_problem(fields: dict) -> str | None:
     """Name the first checkpoint field with the wrong JSON type, or None.
 
@@ -139,6 +147,15 @@ def _validate_consistency_proof(consistency_proof: object, prev_size: int, mmr_s
         raise ValueError(
             "consistency_proof sizes must satisfy 0 <= size_a <= size_b, got "
             f"size_a={consistency_proof.size_a} size_b={consistency_proof.size_b}"
+        )
+    if consistency_proof.size_a > 0 and not _is_valid_mmr_size(consistency_proof.size_a):
+        raise ValueError(
+            "consistency_proof size_a must be a valid MMR node count when non-zero, "
+            f"got size_a={consistency_proof.size_a}"
+        )
+    if not _is_valid_mmr_size(consistency_proof.size_b):
+        raise ValueError(
+            f"consistency_proof size_b must be a valid MMR node count, got size_b={consistency_proof.size_b}"
         )
     if consistency_proof.size_a != prev_size:
         raise ValueError(
@@ -191,8 +208,17 @@ def _validate_checkpoint_fields(
         raise ValueError(f"checkpoint kind must be {CHECKPOINT_KIND!r}, got {fields['kind']!r}")
     if fields["mmr_size"] < 1:
         raise ValueError("checkpoint mmr_size must be at least 1")
+    if not _is_valid_mmr_size(fields["mmr_size"]):
+        raise ValueError(
+            f"checkpoint mmr_size must be a valid MMR node count, got {fields['mmr_size']}"
+        )
     if not 0 <= fields["prev_size"] < fields["mmr_size"]:
         raise ValueError("checkpoint prev_size must satisfy 0 <= prev_size < mmr_size")
+    if fields["prev_size"] > 0 and not _is_valid_mmr_size(fields["prev_size"]):
+        raise ValueError(
+            "checkpoint prev_size must be a valid MMR node count when non-zero, "
+            f"got {fields['prev_size']}"
+        )
     if not _HEX_32_RE.fullmatch(fields["root"]):
         raise ValueError("checkpoint root must be 64 lowercase hex characters")
     if not _HEX_32_RE.fullmatch(fields["key_id"]):
@@ -434,14 +460,8 @@ def verify_checkpoint_chain(
     errors: list[str] = []
 
     first = checkpoints[0]
-    if first.prev_size == 0:
-        if not verify_checkpoint_signature_offline(first):
-            errors.append(f"checkpoint signature does not verify at mmr_size={first.mmr_size}")
-    else:
-        # Chain segment starts mid-log (caller supplied a suffix); at least
-        # verify its own signature so a garbage first element is still caught.
-        if not verify_checkpoint_signature_offline(first):
-            errors.append(f"checkpoint signature does not verify at mmr_size={first.mmr_size}")
+    if not verify_checkpoint_signature_offline(first):
+        errors.append(f"checkpoint signature does not verify at mmr_size={first.mmr_size}")
 
     for prev, curr in zip(checkpoints, checkpoints[1:]):
         ok, reason = verify_checkpoint_link(prev, curr)
