@@ -46,6 +46,7 @@ MINIMAL_CLAIM = {
     "ts": "2026-06-22T00:00:00Z",
     "hash": "abc123",
 }
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 @unittest.skipUnless(HAS_CRYPTOGRAPHY, SKIP_MSG)
@@ -152,6 +153,12 @@ class TestVerifyClaimSignature(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_claim_signature({**self.claim, "signature": signature}, self.jwk)
 
+    def test_rejects_base64url_length_mod_four_eq_one(self):
+        from trace_verify._signature import verify_claim_signature
+
+        with self.assertRaisesRegex(ValueError, "signature is not unpadded base64url"):
+            verify_claim_signature({**self.claim, "signature": "AAAAA"}, self.jwk)
+
     def test_signature_field_excluded_from_signed_body(self):
         """signature field must not participate in the signed message."""
         from trace_verify._signature import verify_claim_signature
@@ -234,6 +241,49 @@ class TestLoadProducerKey(unittest.TestCase):
         self.assertTrue(is_valid_producer_id("cmcp-gateway/0.1.0"))
         self.assertTrue(is_valid_producer_id("acme.thing_2/10.20.30-rc1"))
         self.assertFalse(is_valid_producer_id("cmcp-gateway/0.1.0\n"))
+
+    def test_schemas_and_runtime_reject_trailing_newline_producer_id(self):
+        import jsonschema
+        from trace_verify._signature import is_valid_producer_id
+
+        _, jwk = _make_keypair()
+        bad_producer_id = "cmcp-gateway/0.1.0\n"
+        self.assertFalse(is_valid_producer_id(bad_producer_id))
+
+        producer_schema = json.loads(
+            (REPO_ROOT / "schema" / "producer-key.schema.json").read_text(encoding="utf-8")
+        )
+        registry_schema = json.loads(
+            (REPO_ROOT / "schema" / "registry-entry.schema.json").read_text(encoding="utf-8")
+        )
+
+        producer_entry = {
+            "producer_id": "cmcp-gateway/0.1.0",
+            "key_type": "Ed25519",
+            "public_key_jwk": jwk,
+            "active_since": "2026-06-22T00:00:00Z",
+            "contact": "security@example.com",
+        }
+        jsonschema.validate(instance=producer_entry, schema=producer_schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(
+                instance={**producer_entry, "producer_id": bad_producer_id},
+                schema=producer_schema,
+            )
+
+        registry_entry = {
+            "ts": "2026-06-22T00:00:00Z",
+            "merkle_root": "sha256:" + "a" * 64,
+            "leaf_count": 1,
+            "producer": "cmcp-gateway/0.1.0",
+            "batch_id": "batch-1",
+        }
+        jsonschema.validate(instance=registry_entry, schema=registry_schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(
+                instance={**registry_entry, "producer": bad_producer_id},
+                schema=registry_schema,
+            )
 
     def test_rejects_noncanonical_pad_bits_in_signature_and_public_key(self):
         from trace_verify._signature import verify_claim_signature
@@ -406,14 +456,13 @@ class TestJwkHardeningAndValidateProducers(unittest.TestCase):
         import sys
         from contextlib import redirect_stdout
 
-        repo_root = Path(__file__).resolve().parents[1]
-        if str(repo_root / "tools") not in sys.path:
-            sys.path.insert(0, str(repo_root / "tools"))
+        if str(REPO_ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT / "tools"))
         import validate_producers
 
         # Committed producers directory must still pass
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(validate_producers.main([str(repo_root / "producers")]), 0)
+            self.assertEqual(validate_producers.main([str(REPO_ROOT / "producers")]), 0)
 
         noncanon_x = self._noncanonical_b64url_32(self.jwk["x"])
         base_entry = {
@@ -434,3 +483,30 @@ class TestJwkHardeningAndValidateProducers(unittest.TestCase):
                 p.write_text(payload, encoding="utf-8")
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(validate_producers.main([tmpdir]), 1)
+
+    def test_validate_producers_rejects_trailing_newline_producer_id(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout
+
+        if str(REPO_ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT / "tools"))
+        import validate_producers
+
+        _, jwk = _make_keypair()
+        bad_entry = {
+            "producer_id": "cmcp-gateway/0.1.0\n",
+            "key_type": "Ed25519",
+            "public_key_jwk": jwk,
+            "active_since": "2026-06-22T00:00:00Z",
+            "contact": "test@example.com",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            key_file = Path(tmpdir) / "cmcp-gateway-0.1.0.json"
+            key_file.write_text(json.dumps(bad_entry), encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(validate_producers.main([tmpdir]), 1)
+            output = out.getvalue()
+        self.assertIn("schema violation", output)
+        self.assertIn("producer_id", output)
