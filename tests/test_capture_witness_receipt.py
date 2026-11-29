@@ -209,6 +209,27 @@ class CaptureTests(unittest.TestCase):
             cwr.check_url_allowed("https://elsewhere.example/did.json",
                                   frozenset({"witness.agentactioncapsule.org"})))
 
+    def test_rejects_non_global_ip_literals(self):
+        for host in ("169.254.169.254", "127.0.0.1", "[::1]"):
+            with self.subTest(host=host):
+                reason = cwr.check_url_allowed(f"https://{host}/capture", frozenset({host.strip("[]")}))
+                self.assertIsNotNone(reason)
+                self.assertIn("non-global IP literal", reason)
+
+    def test_rejects_internal_or_single_label_hostnames(self):
+        for host in (
+            "localhost",
+            "svc.localhost",
+            "svc.local",
+            "metadata.google.internal",
+            "api.internal",
+            "singlelabel",
+        ):
+            with self.subTest(host=host):
+                reason = cwr.check_url_allowed(f"https://{host}/capture", frozenset({host}))
+                self.assertIsNotNone(reason)
+                self.assertIn("internal hostname", reason)
+
     def test_cli_rejects_a_plaintext_base_with_exit_two(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -228,6 +249,67 @@ class CaptureTests(unittest.TestCase):
             code, _, _, verification, _ = self._run(_routes())
         self.assertEqual(code, 0)
         self.assertTrue(verification["verified"])
+
+    def test_capture_rejects_invalid_direct_checkpoint_bytes(self):
+        bad_payloads = (
+            b'{"v":1,"v":2}',
+            b'{"v":NaN}',
+            b'{"v":Infinity}',
+        )
+        for payload in bad_payloads:
+            with self.subTest(payload=payload.decode("utf-8")):
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ValueError):
+                        cwr.capture(
+                            checkpoint_bytes=payload,
+                            out=Path(tmp) / "capture",
+                            witness_base=BASE,
+                            expected_log_id=LOG_ID,
+                            registry_key=REGISTRY_KEY,
+                            witness_key=WITNESS_KEY,
+                        )
+
+    def test_capture_scopes_allowlist_per_origin(self):
+        witness_base = "https://witness.example"
+        did_url = "https://did.example/.well-known/did.json"
+        post_url = witness_base + "/checkpoints"
+        readback_url = witness_base + "/checkpoints/" + cwr.urllib.parse.quote(LOG_ID)
+        inclusion_url = witness_base + "/v1/inclusion/" + SIGNING_DIGEST
+        responses = {
+            post_url: archived("witness-post.json"),
+            readback_url: archived("witness-readback.json"),
+            inclusion_url: archived("witness-inclusion.json"),
+            did_url: b'{"id":"did:web:did.example"}',
+        }
+
+        def fake_request(url, allowed_hosts, *, timeout, body=None, content_type=None, opener=None):
+            if url == post_url:
+                req = cwr.urllib.request.Request(url, data=body, method="POST")
+                with self.assertRaises(cwr.urllib.error.HTTPError):
+                    cwr._make_redirect_handler(allowed_hosts).redirect_request(
+                        req, None, 302, "Found", {}, did_url
+                    )
+            return {
+                "method": "POST" if body is not None else "GET",
+                "url": url,
+                "status": 200,
+                "body": responses[url],
+                "captured_at": cwr.now_iso(),
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "capture"
+            with patch.object(cwr, "request", side_effect=fake_request):
+                code = cwr.capture(
+                    checkpoint_path=PACKET / "checkpoint-1.json",
+                    out=out,
+                    witness_base=witness_base,
+                    expected_log_id=LOG_ID,
+                    registry_key=REGISTRY_KEY,
+                    witness_key=WITNESS_KEY,
+                    did_url=did_url,
+                )
+        self.assertEqual(code, 0)
 
 
 class ExtractFromRegistryEntryTests(unittest.TestCase):

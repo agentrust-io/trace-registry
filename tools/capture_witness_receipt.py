@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import sys
 import urllib.error
@@ -71,6 +72,39 @@ def witness_key_id(key_hex):
     return hashlib.sha256(bytes.fromhex(key_hex)).hexdigest()[:16]
 
 
+def _extract_host(url):
+    return (urllib.parse.urlparse(url).hostname or '').lower()
+
+
+def _ip_literal(host):
+    try:
+        return ipaddress.ip_address(host.strip('[]'))
+    except ValueError:
+        return None
+
+
+def _is_non_global_ip(host):
+    ip = _ip_literal(host)
+    if ip is None:
+        return False
+    return (not ip.is_global or ip.is_loopback or ip.is_link_local or ip.is_private
+            or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
+def _is_internal_hostname(host):
+    if _ip_literal(host) is not None:
+        return False
+    normalized = host.lower().rstrip('.')
+    if not normalized:
+        return False
+    return (normalized == 'localhost'
+            or normalized == 'metadata.google.internal'
+            or normalized.endswith('.localhost')
+            or normalized.endswith('.local')
+            or normalized.endswith('.internal')
+            or '.' not in normalized)
+
+
 def check_url_allowed(url, allowed_hosts):
     """Return None if url is safe to fetch, else a rejection reason.
 
@@ -85,6 +119,10 @@ def check_url_allowed(url, allowed_hosts):
     if parsed.scheme != 'https':
         return 'scheme ' + repr(parsed.scheme) + ' not allowed (https only)'
     host = (parsed.hostname or '').lower()
+    if _is_non_global_ip(host):
+        return 'non-global IP literal ' + repr(host) + ' not allowed'
+    if _is_internal_hostname(host):
+        return 'internal hostname ' + repr(host) + ' not allowed'
     if host not in allowed_hosts:
         return 'host ' + repr(host) + ' not in allowlist ' + repr(sorted(allowed_hosts))
     return None
@@ -116,7 +154,7 @@ def _make_redirect_handler(allowed_hosts):
                     'refusing redirect to ' + newurl + ': ' + reason,
                     headers, fp,
                 )
-            return None
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     return _AllowlistRedirectHandler()
 
@@ -241,24 +279,24 @@ def capture(*, out, witness_base, expected_log_id, registry_key, witness_key,
     digest = vwr.signing_body_digest(vwr.signing_body(checkpoint)).hex()
 
     base = witness_base.rstrip('/')
-    allowed_hosts = frozenset(
-        host for host in ((urllib.parse.urlparse(url).hostname or '').lower()
-                          for url in (base, did_url) if url) if host)
+    witness_allowed = frozenset(host for host in (_extract_host(base),) if host)
+    did_allowed = frozenset(host for host in ((_extract_host(did_url),) if did_url else ()) if host)
 
     out.mkdir(parents=True, exist_ok=True)
     (out / CHECKPOINT_FILENAME).write_bytes(checkpoint_bytes)
 
     planned = [
-        (POST_FILENAME, base + '/checkpoints', checkpoint_bytes),
-        (READBACK_FILENAME, base + '/checkpoints/' + urllib.parse.quote(expected_log_id), None),
-        (INCLUSION_FILENAME, base + '/v1/inclusion/' + digest, None),
+        (POST_FILENAME, base + '/checkpoints', checkpoint_bytes, witness_allowed),
+        (READBACK_FILENAME, base + '/checkpoints/' + urllib.parse.quote(expected_log_id),
+         None, witness_allowed),
+        (INCLUSION_FILENAME, base + '/v1/inclusion/' + digest, None, witness_allowed),
     ]
     if did_url:
-        planned.append((DID_FILENAME, did_url, None))
+        planned.append((DID_FILENAME, did_url, None, did_allowed))
 
     events = []
     failures = []
-    for filename, url, body in planned:
+    for filename, url, body, allowed_hosts in planned:
         observation = request(url, allowed_hosts, timeout=timeout, body=body,
                               content_type=CHECKPOINT_CONTENT_TYPE if body is not None else None,
                               opener=opener)
@@ -274,7 +312,7 @@ def capture(*, out, witness_base, expected_log_id, registry_key, witness_key,
                 failures.append(filename + ': HTTP ' + str(observation['status']))
         events.append(event)
 
-    carriers = [name for name, _, _ in planned if name != DID_FILENAME]
+    carriers = [name for name, _, _, _ in planned if name != DID_FILENAME]
     receipts = {name: receipt_of((out / name).read_bytes()) for name in carriers
                 if (out / name).exists()}
     identical = (len(receipts) == len(carriers)

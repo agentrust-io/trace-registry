@@ -71,7 +71,7 @@ def _make_redirect_handler(allowed_hosts: frozenset) -> urllib.request.HTTPRedir
                 raise urllib.error.HTTPError(
                     req.full_url, code, f"refusing redirect to {newurl}: {reason}", headers, fp
                 )
-            return None
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     return _AllowlistRedirectHandler()
 
@@ -80,12 +80,42 @@ def _host_of(url: str) -> str:
     return (urllib.parse.urlparse(url).hostname or "").lower()
 
 
-def _is_non_global_ip(host: str) -> bool:
+def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
-        ip = ipaddress.ip_address(host.strip("[]"))
+        return ipaddress.ip_address(host.strip("[]"))
     except ValueError:
+        return None
+
+
+def _is_non_global_ip(host: str) -> bool:
+    ip = _ip_literal(host)
+    if ip is None:
         return False
-    return not ip.is_global
+    return (
+        not ip.is_global
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_private
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _is_internal_hostname(host: str) -> bool:
+    if _ip_literal(host) is not None:
+        return False
+    normalized = host.lower().rstrip(".")
+    if not normalized:
+        return False
+    return (
+        normalized == "localhost"
+        or normalized == "metadata.google.internal"
+        or normalized.endswith(".localhost")
+        or normalized.endswith(".local")
+        or normalized.endswith(".internal")
+        or "." not in normalized
+    )
 
 
 def _allowed_hosts_from_config(config: dict) -> frozenset:
@@ -97,7 +127,7 @@ def _allowed_hosts_from_config(config: dict) -> frozenset:
         api = entry.get("head_api")
         if isinstance(api, str) and urllib.parse.urlparse(api).scheme == "https":
             host = _host_of(api)
-            if host and not _is_non_global_ip(host):
+            if host and not _is_non_global_ip(host) and not _is_internal_hostname(host):
                 hosts.add(host)
     return frozenset(hosts)
 
@@ -113,6 +143,8 @@ def _check_url_allowed(url: str, allowed_hosts: frozenset) -> str | None:
     host = (parsed.hostname or "").lower()
     if _is_non_global_ip(host):
         return f"non-global IP literal {host!r} not allowed"
+    if _is_internal_hostname(host):
+        return f"internal hostname {host!r} not allowed"
     if host not in allowed_hosts:
         return f"host {host!r} not in allowlist {sorted(allowed_hosts)}"
     return None

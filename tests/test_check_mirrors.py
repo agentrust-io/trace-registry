@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -264,6 +267,38 @@ class TestSSRFGuard(unittest.TestCase):
             "https://8.8.8.8/head", frozenset({"8.8.8.8"})
         ))
 
+    def test_check_url_allowed_rejects_internal_or_single_label_hostnames(self):
+        for host in (
+            "localhost",
+            "svc.localhost",
+            "svc.local",
+            "metadata.google.internal",
+            "api.internal",
+            "singlelabel",
+        ):
+            with self.subTest(host=host):
+                reason = check_mirrors._check_url_allowed(
+                    f"https://{host}/head", frozenset({host})
+                )
+                self.assertIsNotNone(reason)
+                self.assertIn("internal hostname", reason)
+
+    def test_config_does_not_admit_internal_or_single_label_hostnames(self):
+        hosts = check_mirrors._allowed_hosts_from_config(
+            {
+                "canonical": {"head_api": "https://localhost/head"},
+                "mirrors": [
+                    {"head_api": "https://metadata.google.internal/head"},
+                    {"head_api": "https://runner.internal/head"},
+                    {"head_api": "https://singlelabel/head"},
+                ],
+            }
+        )
+        self.assertNotIn("localhost", hosts)
+        self.assertNotIn("metadata.google.internal", hosts)
+        self.assertNotIn("runner.internal", hosts)
+        self.assertNotIn("singlelabel", hosts)
+
     def test_allowlist_extended_from_config(self):
         config = _fake_mirrors_json([
             _mirror_entry("M", "org/m"),  # head_api on api.github.com
@@ -340,6 +375,58 @@ class TestGetHeadSha(unittest.TestCase):
             handler.redirect_request(
                 req, None, 302, "Found", {}, "https://mirror.example.org/commits/HEAD"
             )
+        follow = handler.redirect_request(
+            req, None, 302, "Found", {}, "https://api.github.com/repos/x/y/commits/HEAD"
+        )
+        self.assertIsNotNone(follow)
+        self.assertEqual(follow.full_url, "https://api.github.com/repos/x/y/commits/HEAD")
+
+
+class TestFetchJsonRedirectFlow(unittest.TestCase):
+    def test_fetch_json_follows_allowlisted_redirect(self):
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                if self.path == "/start":
+                    self.send_response(302)
+                    self.send_header("Location", "/final")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"sha": "a" * 40}).encode("utf-8"))
+
+            def log_message(self, *_args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(
+            target=lambda: server.serve_forever(poll_interval=0.01), daemon=True
+        )
+        thread.start()
+        try:
+            start_url = f"http://127.0.0.1:{server.server_port}/start"
+            original_check = check_mirrors._check_url_allowed
+
+            def allow_loopback_http(url, allowed_hosts):
+                parsed = urllib.parse.urlparse(url)
+                host = (parsed.hostname or "").lower()
+                if parsed.scheme == "http" and host in allowed_hosts:
+                    return None
+                return original_check(url, allowed_hosts)
+
+            with patch.object(check_mirrors, "_check_url_allowed", side_effect=allow_loopback_http):
+                data = check_mirrors._fetch_json(start_url, 2, frozenset({"127.0.0.1"}))
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+            server.server_close()
+
+        self.assertEqual(data["sha"], "a" * 40)
+        self.assertEqual(seen, ["/start", "/final"])
 
 
 

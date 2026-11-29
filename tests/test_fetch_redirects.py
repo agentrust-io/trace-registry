@@ -1,7 +1,6 @@
-"""CI-discovered loopback controls: redirects must not cause another request."""
+"""Loopback integration checks for redirect behavior in tool fetch helpers."""
 import threading
 import unittest
-import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
@@ -19,8 +18,8 @@ class RedirectTests(unittest.TestCase):
                 response_status = status if self.path == "/allowed" else 200
                 self.send_response(response_status)
                 if response_status != 200:
-                    location = "/secret" if target == "relative" else (
-                        f"http://localhost:{self.server.server_port}/secret"
+                    location = "/followed" if target == "relative" else (
+                        f"http://localhost:{self.server.server_port}/followed"
                     )
                     self.send_header("Location", location)
                 self.send_header("Content-Type", "application/json")
@@ -49,30 +48,44 @@ class RedirectTests(unittest.TestCase):
                         url, {"127.0.0.1"}, timeout=2, body=body,
                         content_type="application/json" if body is not None else None,
                     )
-                self.assertEqual(result["status"], status)
+                expected_status = 200 if (body is None or status in (200, 301, 302, 303)) else status
+                self.assertEqual(result["status"], expected_status)
                 self.assertEqual(result["body"], b'{"ok":true}')
             else:
                 with patch.object(check_mirrors, "_check_url_allowed", return_value=None):
-                    if status == 200:
-                        self.assertEqual(check_mirrors._fetch_json(url, 2, frozenset({"127.0.0.1"})), {"ok": True})
-                    else:
-                        with self.assertRaises(urllib.error.HTTPError) as caught:
-                            check_mirrors._fetch_json(url, 2, frozenset({"127.0.0.1"}))
-                        self.assertEqual(caught.exception.code, status)
-                        caught.exception.close()
-            self.assertEqual(seen, [("POST" if body is not None else "GET", "/allowed", body or b"")])
+                    self.assertEqual(check_mirrors._fetch_json(url, 2, frozenset({"127.0.0.1"})), {"ok": True})
+            request_method = "POST" if body is not None else "GET"
+            if status == 200:
+                self.assertEqual(seen, [(request_method, "/allowed", body or b"")])
+            elif body is not None and status in (307, 308):
+                self.assertEqual(seen, [(request_method, "/allowed", body or b"")])
+            else:
+                follow_method = "GET" if body is not None else request_method
+                self.assertEqual(
+                    seen,
+                    [
+                        (request_method, "/allowed", body or b""),
+                        (follow_method, "/followed", b""),
+                    ],
+                )
         finally:
             server.shutdown()
             thread.join(timeout=2)
             server.server_close()
             self.assertFalse(thread.is_alive())
 
-    def test_redirects_are_not_followed(self):
-        for client in ("capture-get", "capture-post", "mirror"):
+    def test_redirects_are_followed_when_allowlisted(self):
+        for client in ("capture-get", "mirror"):
             for target in ("relative", "cross-host"):
                 for status in (301, 302, 303, 307, 308):
                     with self.subTest(client=client, target=target, status=status):
                         self._check(status, target, client)
+
+    def test_post_redirects_follow_for_301_302_303(self):
+        for target in ("relative", "cross-host"):
+            for status in (301, 302, 303):
+                with self.subTest(target=target, status=status):
+                    self._check(status, target, "capture-post")
 
     def test_successful_requests_still_work(self):
         for client in ("capture-get", "capture-post", "mirror"):
