@@ -46,6 +46,7 @@ MINIMAL_CLAIM = {
     "ts": "2026-06-22T00:00:00Z",
     "hash": "abc123",
 }
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 @unittest.skipUnless(HAS_CRYPTOGRAPHY, SKIP_MSG)
@@ -105,6 +106,22 @@ class TestVerifyClaimSignature(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_claim_signature(claim_no_sig, self.jwk)
 
+    def test_non_object_claim_raises_value_error(self):
+        from trace_verify._signature import verify_claim_signature
+
+        for bad_claim in (None, "claim", 42, [self.claim], (self.claim,)):
+            with self.subTest(claim=bad_claim):
+                with self.assertRaisesRegex(ValueError, "claim must be a JSON object"):
+                    verify_claim_signature(bad_claim, self.jwk)
+
+    def test_non_object_jwk_raises_value_error_from_the_shared_validator(self):
+        from trace_verify._signature import verify_claim_signature
+
+        for bad_jwk in (None, "jwk", 42, [self.jwk]):
+            with self.subTest(jwk=bad_jwk):
+                with self.assertRaisesRegex(ValueError, "public_key_jwk must be a JSON object"):
+                    verify_claim_signature(self.claim, bad_jwk)
+
     def test_malformed_signature_raises(self):
         from trace_verify._signature import verify_claim_signature
         claim_bad_sig = {**self.claim, "signature": "!!!not-base64url!!!"}
@@ -135,6 +152,12 @@ class TestVerifyClaimSignature(unittest.TestCase):
             with self.subTest(signature=signature):
                 with self.assertRaises(ValueError):
                     verify_claim_signature({**self.claim, "signature": signature}, self.jwk)
+
+    def test_rejects_base64url_length_mod_four_eq_one(self):
+        from trace_verify._signature import verify_claim_signature
+
+        with self.assertRaisesRegex(ValueError, "signature is not unpadded base64url"):
+            verify_claim_signature({**self.claim, "signature": "AAAAA"}, self.jwk)
 
     def test_signature_field_excluded_from_signed_body(self):
         """signature field must not participate in the signed message."""
@@ -217,6 +240,82 @@ class TestLoadProducerKey(unittest.TestCase):
         from trace_verify._signature import is_valid_producer_id
         self.assertTrue(is_valid_producer_id("cmcp-gateway/0.1.0"))
         self.assertTrue(is_valid_producer_id("acme.thing_2/10.20.30-rc1"))
+        self.assertFalse(is_valid_producer_id("cmcp-gateway/0.1.0\n"))
+
+    def test_schemas_and_runtime_reject_trailing_newline_producer_id(self):
+        import jsonschema
+        from trace_verify._signature import is_valid_producer_id
+
+        _, jwk = _make_keypair()
+        bad_producer_id = "cmcp-gateway/0.1.0\n"
+        self.assertFalse(is_valid_producer_id(bad_producer_id))
+
+        producer_schema = json.loads(
+            (REPO_ROOT / "schema" / "producer-key.schema.json").read_text(encoding="utf-8")
+        )
+        registry_schema = json.loads(
+            (REPO_ROOT / "schema" / "registry-entry.schema.json").read_text(encoding="utf-8")
+        )
+
+        producer_entry = {
+            "producer_id": "cmcp-gateway/0.1.0",
+            "key_type": "Ed25519",
+            "public_key_jwk": jwk,
+            "active_since": "2026-06-22T00:00:00Z",
+            "contact": "security@example.com",
+        }
+        jsonschema.validate(instance=producer_entry, schema=producer_schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(
+                instance={**producer_entry, "producer_id": bad_producer_id},
+                schema=producer_schema,
+            )
+
+        registry_entry = {
+            "ts": "2026-06-22T00:00:00Z",
+            "merkle_root": "sha256:" + "a" * 64,
+            "leaf_count": 1,
+            "producer": "cmcp-gateway/0.1.0",
+            "batch_id": "batch-1",
+        }
+        jsonschema.validate(instance=registry_entry, schema=registry_schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(
+                instance={**registry_entry, "producer": bad_producer_id},
+                schema=registry_schema,
+            )
+
+    def test_rejects_noncanonical_pad_bits_in_signature_and_public_key(self):
+        from trace_verify._signature import verify_claim_signature
+
+        priv, jwk = _make_keypair()
+        claim = _sign_claim(priv, MINIMAL_CLAIM)
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        sig = claim["signature"]
+        sig_alias = sig[:-1] + alphabet[alphabet.index(sig[-1]) ^ 1]
+        with self.assertRaisesRegex(ValueError, "canonical unpadded base64url"):
+            verify_claim_signature({**claim, "signature": sig_alias}, jwk)
+
+        x = jwk["x"]
+        x_alias = x[:-1] + alphabet[alphabet.index(x[-1]) ^ 1]
+        with self.assertRaisesRegex(ValueError, "canonical unpadded base64url"):
+            verify_claim_signature(claim, {**jwk, "x": x_alias})
+
+    def test_load_producer_key_rejects_duplicate_keys_nonfinite_and_non_dict(self):
+        from trace_verify._signature import load_producer_key
+
+        for idx, bad_json in enumerate(
+            (
+                '{"producer_id": "a/1.0.0", "producer_id": "b/1.0.0"}',
+                '{"producer_id": "a/1.0.0", "x": NaN}',
+                '{"producer_id": "a/1.0.0", "x": Infinity}',
+                '["not-a-dict"]',
+            )
+        ):
+            with self.subTest(idx=idx), tempfile.TemporaryDirectory() as tmpdir:
+                p = Path(tmpdir) / "bad-1.0.0.json"
+                p.write_text(bad_json, encoding="utf-8")
+                self.assertIsNone(load_producer_key("bad/1.0.0", Path(tmpdir)))
 
     def test_registry_verification_rejects_mismatched_key_identity(self):
         from trace_verify._signature import verify_claim_against_registry
@@ -357,14 +456,13 @@ class TestJwkHardeningAndValidateProducers(unittest.TestCase):
         import sys
         from contextlib import redirect_stdout
 
-        repo_root = Path(__file__).resolve().parents[1]
-        if str(repo_root / "tools") not in sys.path:
-            sys.path.insert(0, str(repo_root / "tools"))
+        if str(REPO_ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT / "tools"))
         import validate_producers
 
         # Committed producers directory must still pass
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(validate_producers.main([str(repo_root / "producers")]), 0)
+            self.assertEqual(validate_producers.main([str(REPO_ROOT / "producers")]), 0)
 
         noncanon_x = self._noncanonical_b64url_32(self.jwk["x"])
         base_entry = {
@@ -385,3 +483,30 @@ class TestJwkHardeningAndValidateProducers(unittest.TestCase):
                 p.write_text(payload, encoding="utf-8")
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(validate_producers.main([tmpdir]), 1)
+
+    def test_validate_producers_rejects_trailing_newline_producer_id(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout
+
+        if str(REPO_ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT / "tools"))
+        import validate_producers
+
+        _, jwk = _make_keypair()
+        bad_entry = {
+            "producer_id": "cmcp-gateway/0.1.0\n",
+            "key_type": "Ed25519",
+            "public_key_jwk": jwk,
+            "active_since": "2026-06-22T00:00:00Z",
+            "contact": "test@example.com",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            key_file = Path(tmpdir) / "cmcp-gateway-0.1.0.json"
+            key_file.write_text(json.dumps(bad_entry), encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(validate_producers.main([tmpdir]), 1)
+            output = out.getvalue()
+        self.assertIn("schema violation", output)
+        self.assertIn("producer_id", output)
