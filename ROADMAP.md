@@ -44,7 +44,10 @@ layer waiting for production traffic.
   the external receipts so far (September 7, and October 20 from a second operator) were
   taken by hand, not by a deployed submission loop.
 - **Receipt-bound witness time and grade**, if those properties are required by policy.
-  The captured receipt authenticates a root, not the response's grade or an observation time.
+  The September 7 receipt authenticates a root, not the response's grade or an observation time.
+  The October 20 receipts from the second operator are different: the one for checkpoint 2
+  binds a witness time and a grade, and the one for checkpoint 1 binds a grade and no time.
+  No policy here requires either property yet, and the September receipt stays as it is.
 
 ## Later
 

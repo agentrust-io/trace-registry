@@ -63,9 +63,11 @@ one implementation.
 A witness is an outside service that keeps its own record of a checkpoint, so the
 registry could not later rewrite that part of its history without the witness's copy
 disagreeing. Checkpoint 1 (in the 09/01 entry) has a receipt from one independently
-operated witness, and anyone can verify it offline. The second checkpoint has not been
-sent to a witness. One receipt shows that the witness recorded that checkpoint; it does
-not show that every observer saw the same history.
+operated witness, and anyone can verify it offline. Since October 20, checkpoints 1 and 2
+also have receipts from a second witness, run by a different operator with its own key
+([second packet](docs/evidence/witness-2026-10-20-nenrin/README.md)); that key was first
+published the same day and its log holds only those two leaves. A receipt shows that the
+witness recorded that checkpoint; it does not show that every observer saw the same history.
 
 <details>
 <summary>Technical detail: what the receipt binds, and capturing another one</summary>
@@ -78,7 +80,9 @@ a property of that receipt, so the verifier reports `witness_time_established` a
 `grade_cryptographically_bound` rather than asserting either. Both are false for this capture
 and stay false for it. Its protected header carries algorithm and tree profile only, and the
 witness signature covers that header, so a receipt carrying either field is a new receipt rather
-than this one re-read.
+than this one re-read. The October 20 receipts are such new receipts, from the second witness:
+the one for checkpoint 2 carries a signed time and a signed grade, and the one for checkpoint 1
+carries a signed grade and no time.
 A further capture runs through `tools/capture_witness_receipt.py`, which submits the
 checkpoint, reads the receipt back by log id and by digest, and writes the response
 bodies, a capture manifest, the offline verification and `SHA256SUMS` into one
@@ -103,7 +107,8 @@ and returns a receipt that is internally consistent with what it was given.
 </details>
 
 The pipeline does not yet submit future checkpoints automatically. Parallel independent
-witnesses remain supported as a deployment choice; only one operator is demonstrated here.
+witnesses remain supported as a deployment choice; two operators have each signed receipts once,
+by hand, and neither runs in parallel with the other on every checkpoint.
 
 ## Why this exists
 

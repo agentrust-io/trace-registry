@@ -95,8 +95,17 @@ anywhere in the verifier: a signed `countersigned-observed` matching a reported
 signing a grade while its response body still reports a different one leaves the field false,
 correctly, because a signed value that disagrees with the untrusted one binds nothing.
 
-The grade this registry should expect is `countersigned-observed`, and it is the honest one.
-`trace-registry/v1` is enrolled with the witness as a foreign accumulator: the witness observes,
+The next paragraph is about the Action State witness and its September 7 receipt. It is not a
+description of the second witness. In
+[the October 20 packet](docs/evidence/witness-2026-10-20-nenrin/README.md) the second witness
+states that it runs both of this registry's chain checks over the files at the source commit
+before it signs, and both of its receipts carry a signed `mmr-verified` equal to the grade its
+response reports. That is that witness's own statement about what it did, to be read with the
+limits the packet lists. It does not change what the Action State receipt carries.
+
+The grade this registry should expect from the Action State witness is `countersigned-observed`,
+and it is the honest one.
+`trace-registry/v1` is enrolled with that witness as a foreign accumulator: the witness observes,
 timestamps and countersigns the checkpoint bytes it is sent, and does not verify this log's own
 consistency proofs, so it does not check that a checkpoint extends the one before it. Consistency
 across checkpoints is computed by a verifier of this registry, not certified by the witness. The
