@@ -73,7 +73,7 @@ all, rather than issuing a second one under the new code. That is the correct be
 witness that reissued a different receipt for a checkpoint it had already witnessed would be a
 witness whose receipts are not final. The consequence for this registry is that a receipt
 carrying `iat` or a signed grade requires a checkpoint the witness has not seen, which means the
-log has to advance first. Checkpoint 1 will read `witness_time_established: false` and
+log has to advance first. The September 7 Action State receipt for checkpoint 1 will read `witness_time_established: false` and
 `grade_cryptographically_bound: false` for as long as it exists, and no deployment on either
 side changes that. Confirmed with the witness operator on September 12, 2026, after their
 deploy, and recorded here because both sides had assumed otherwise in their own runbooks.
