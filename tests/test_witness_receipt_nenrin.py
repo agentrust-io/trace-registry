@@ -132,7 +132,7 @@ class NenrinWitnessReceiptTests(unittest.TestCase):
         cp['root'] = '00' * 32
         self.assertFalse(check(2, cp=cp)['verified'])
 
-    def test_reported_grade_must_match_the_signed_one(self):
+    def test_mismatched_reported_grade_is_not_cryptographically_bound(self):
         response = copy.deepcopy(load_json(PACKET / 'witness-response-2.json'))
         response['grade'] = 'countersigned-observed'
         result = check(2, response=response)
@@ -211,6 +211,43 @@ class NenrinWitnessReceiptTests(unittest.TestCase):
         self.assertNotEqual(anchor_problems(record_143, proof_143 + BTC_TAG + bytes.fromhex('03e8ab3b'), *expect_143), [])
         # the record altered by one byte
         self.assertNotEqual(anchor_problems(record_143.replace(b'972264', b'972850'), proof_143, *expect_143), [])
+
+    def test_saved_reports_match_fresh_verification(self):
+        for i in (1, 2):
+            with self.subTest(checkpoint=i):
+                self.assertEqual(load_json(PACKET / f'verification-{i}.json'), check(i))
+
+    def test_tree_head_signature_and_ordered_receipts(self):
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        head, = [json.loads(line) for line in
+                 (PACKET / 'witness-tree-heads.ndjson').read_text().splitlines()]
+        body = {k: v for k, v in head.items() if k != 'signature'}
+        encoded = json.dumps(body, sort_keys=True, separators=(',', ':')).encode()
+        key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(WITNESS_KEY))
+        signature = bytes.fromhex(head['signature'])
+        key.verify(signature, encoded)
+        with self.assertRaises(InvalidSignature):
+            key.verify(bytes([signature[0] ^ 1]) + signature[1:], encoded)
+        altered = dict(body, tree_size=3)
+        with self.assertRaises(InvalidSignature):
+            key.verify(signature, json.dumps(altered, sort_keys=True,
+                                            separators=(',', ':')).encode())
+        self.assertEqual(head['witness_key'], WITNESS_KEY)
+        responses = [load_json(PACKET / f'witness-response-{i}.json') for i in (1, 2)]
+        leaves = [hashlib.sha256(b'\x00' + bytes.fromhex(r['entry_hash'])).digest()
+                  for r in responses]
+        root = hashlib.sha256(b'\x01' + leaves[0] + leaves[1]).hexdigest()
+        self.assertEqual(head['root'], root)
+        self.assertEqual(head['tree_size'], responses[1]['tree_size'])
+        self.assertEqual([r['leaf_index'] for r in responses], [0, 1])
+        self.assertNotEqual(head['root'],
+                            hashlib.sha256(b'\x01' + leaves[1] + leaves[0]).hexdigest())
+        for i, response in enumerate(responses, 1):
+            result = check(i)
+            self.assertTrue(result['verified'], result)
+            self.assertEqual(result['entry_hash'], response['entry_hash'])
 
     def test_sha256sums_match_the_packet(self):
         lines = (PACKET / 'SHA256SUMS').read_text(encoding='utf-8').splitlines()
