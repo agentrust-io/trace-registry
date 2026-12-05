@@ -23,7 +23,10 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
+import re
+import socket
 import sys
 import urllib.error
 import urllib.parse
@@ -35,48 +38,234 @@ MIRRORS_JSON = REPO_ROOT / "mirrors.json"
 
 UA = "trace-registry/check-mirrors (github.com/agentrust-io/trace-registry)"
 
-# SSRF guard: even though mirrors.json is repo-controlled, enforce https and a
-# host allowlist before fetching. The allowlist always includes the GitHub API
-# hosts and is extended at runtime with the hosts already configured in
-# mirrors.json. file://, http://, and internal/metadata targets are rejected.
-_BASE_ALLOWED_HOSTS = frozenset({"api.github.com", "raw.githubusercontent.com"})
+# SSRF guard: even though mirrors.json is repo-controlled, enforce https and an
+# origin allowlist before fetching. Origins are (scheme, host, effective_port),
+# with 443 as the default https port. Validation is string-based pre-connect
+# policy: it checks literal URL origins, not DNS resolution at connect time.
+_BASE_ALLOWED_ORIGINS = frozenset(
+    {
+        ("https", "api.github.com", 443),
+        ("https", "raw.githubusercontent.com", 443),
+    }
+)
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$")
+_NUMERICISH_LABEL_RE = re.compile(r"^[0-9a-fA-FxX]+$")
 
 
-def _host_of(url: str) -> str:
-    return (urllib.parse.urlparse(url).hostname or "").lower()
+def _loads_strict(text: str) -> dict:
+    def _unique(pairs: list[tuple[str, object]]) -> dict:
+        out: dict = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON object key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(token: str) -> object:
+        raise ValueError(f"non-finite JSON constant is not allowed: {token}")
+
+    parsed = json.loads(text, object_pairs_hook=_unique, parse_constant=_no_nonfinite)
+    if not isinstance(parsed, dict):
+        raise ValueError("expected a JSON object")
+    return parsed
+
+
+def _format_origin(origin: tuple[str, str, int]) -> str:
+    scheme, host, port = origin
+    return f"{scheme}://{host}:{port}"
+
+
+def _url_origin(url: str) -> tuple[str, str, int]:
+    parsed = urllib.parse.urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        raise ValueError("URL has no host")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"invalid port: {exc}") from exc
+    if port is None:
+        if scheme == "https":
+            port = 443
+        elif scheme == "http":
+            port = 80
+        else:
+            raise ValueError(f"scheme {scheme!r} has no default port")
+    if not 1 <= port <= 65535:
+        raise ValueError(f"invalid port: {port}")
+    return scheme, host, port
+
+
+def _origin_from_allowlist_entry(entry: object) -> tuple[str, str, int] | None:
+    if isinstance(entry, tuple) and len(entry) == 3:
+        scheme, host, port = entry
+        if not isinstance(scheme, str) or not isinstance(host, str) or type(port) is not int:
+            return None
+        scheme = scheme.lower()
+        host = host.lower().strip().strip("[]").rstrip(".")
+        if not host or not 1 <= port <= 65535:
+            return None
+        return (scheme, host, port)
+    if not isinstance(entry, str):
+        return None
+    candidate = entry.strip()
+    if not candidate:
+        return None
+    if "://" in candidate:
+        try:
+            return _url_origin(candidate)
+        except ValueError:
+            return None
+    try:
+        return _url_origin(f"https://{candidate}")
+    except ValueError:
+        return None
+
+
+def _normalize_allowed_origins(allowed_hosts: frozenset) -> frozenset[tuple[str, str, int]]:
+    origins = set()
+    for entry in allowed_hosts:
+        origin = _origin_from_allowlist_entry(entry)
+        if origin is not None:
+            origins.add(origin)
+    return frozenset(origins)
+
+
+def _scope_allowlist_to_url(
+    url: str, allowed_hosts: frozenset
+) -> frozenset[tuple[str, str, int]]:
+    origins = _normalize_allowed_origins(allowed_hosts)
+    try:
+        origin = _url_origin(url)
+    except ValueError:
+        return origins
+    return frozenset({origin}) if origin in origins else origins
+
+
+def _make_redirect_handler(allowed_hosts: frozenset) -> urllib.request.HTTPRedirectHandler:
+    class _AllowlistRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            reason = _check_url_allowed(newurl, allowed_hosts)
+            if reason is not None:
+                raise urllib.error.HTTPError(
+                    req.full_url, code, f"refusing redirect to {newurl}: {reason}", headers, fp
+                )
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return _AllowlistRedirectHandler()
+
+
+def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return None
+
+
+def _is_non_canonical_numeric_ipv4(host: str) -> bool:
+    normalized = host.strip().strip("[]").lower().rstrip(".")
+    if not normalized:
+        return False
+    labels = normalized.split(".")
+    if len(labels) == 4 and all(label.isdigit() for label in labels):
+        if any(len(label) > 1 and label.startswith("0") for label in labels):
+            return True
+    parsed = _ip_literal(normalized)
+    if isinstance(parsed, ipaddress.IPv4Address):
+        return normalized != str(parsed)
+    if isinstance(parsed, ipaddress.IPv6Address):
+        return False
+    try:
+        socket.inet_aton(normalized)
+        return True
+    except OSError:
+        return all(label and _NUMERICISH_LABEL_RE.fullmatch(label) for label in labels)
+
+
+def _is_non_global_ip(host: str) -> bool:
+    ip = _ip_literal(host)
+    if ip is None:
+        return False
+    return (
+        not ip.is_global
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_private
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _is_internal_hostname(host: str) -> bool:
+    if _ip_literal(host) is not None:
+        return False
+    normalized = host.lower().rstrip(".")
+    if not normalized:
+        return False
+    return (
+        normalized == "localhost"
+        or normalized == "metadata.google.internal"
+        or normalized.endswith(".localhost")
+        or normalized.endswith(".local")
+        or normalized.endswith(".internal")
+        or "." not in normalized
+    )
 
 
 def _allowed_hosts_from_config(config: dict) -> frozenset:
-    hosts = set(_BASE_ALLOWED_HOSTS)
+    hosts = set(_BASE_ALLOWED_ORIGINS)
     entries = [config.get("canonical", {})] + list(config.get("mirrors", []))
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         api = entry.get("head_api")
-        if isinstance(api, str) and urllib.parse.urlparse(api).scheme == "https":
-            host = _host_of(api)
-            if host:
-                hosts.add(host)
+        if not isinstance(api, str):
+            continue
+        try:
+            origin = _url_origin(api)
+        except ValueError:
+            continue
+        scheme, host, _port = origin
+        if (
+            scheme == "https"
+            and host
+            and not _is_non_canonical_numeric_ipv4(host)
+            and not _is_non_global_ip(host)
+            and not _is_internal_hostname(host)
+        ):
+            hosts.add(origin)
     return frozenset(hosts)
 
 
 def _check_url_allowed(url: str, allowed_hosts: frozenset) -> str | None:
-    """Return None if url is safe to fetch, else a rejection reason."""
+    """Return None if url is safe to fetch, else a rejection reason.
+
+    Validation is literal-origin pre-connect policy only: ``(scheme, host,
+    effective_port)`` is checked before any socket connect. It does not resolve
+    DNS and does not attest where a hostname will resolve at runtime.
+    """
     try:
-        parsed = urllib.parse.urlparse(url)
+        scheme, host, port = _url_origin(url)
     except ValueError as exc:
         return f"cannot parse URL: {exc}"
-    if parsed.scheme != "https":
-        return f"scheme {parsed.scheme!r} not allowed (https only)"
-    host = (parsed.hostname or "").lower()
-    if host not in allowed_hosts:
-        return f"host {host!r} not in allowlist {sorted(allowed_hosts)}"
+    if scheme != "https":
+        return f"scheme {scheme!r} not allowed (https only)"
+    if _is_non_canonical_numeric_ipv4(host):
+        return f"non-canonical numeric IPv4 host {host!r} not allowed"
+    if _is_non_global_ip(host):
+        return f"non-global IP literal {host!r} not allowed"
+    if _is_internal_hostname(host):
+        return f"internal hostname {host!r} not allowed"
+    origins = _normalize_allowed_origins(allowed_hosts)
+    target = (scheme, host, port)
+    if target not in origins:
+        return (
+            f"origin {_format_origin(target)!r} not in allowlist "
+            f"{sorted(_format_origin(o) for o in origins)}"
+        )
     return None
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def _fetch_json(url: str, timeout: int, allowed_hosts: frozenset) -> dict:
@@ -84,26 +273,27 @@ def _fetch_json(url: str, timeout: int, allowed_hosts: frozenset) -> dict:
     if reason is not None:
         raise ValueError(f"refusing to fetch {url}: {reason}")
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-    with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as resp:  # noqa: S310
-        return json.loads(resp.read().decode("utf-8"))
+    opener = urllib.request.build_opener(_make_redirect_handler(allowed_hosts))
+    with opener.open(req, timeout=timeout) as resp:  # noqa: S310
+        return _loads_strict(resp.read().decode("utf-8"))
 
 
 def _get_head_sha(api_url: str, timeout: int, allowed_hosts: frozenset) -> str:
     """Fetch the HEAD commit SHA from a mirror's API endpoint."""
-    data = _fetch_json(api_url, timeout, allowed_hosts)
+    data = _fetch_json(api_url, timeout, _scope_allowlist_to_url(api_url, allowed_hosts))
     sha = data.get("sha")
-    if not isinstance(sha, str) or len(sha) < 7:
+    if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
         raise ValueError(f"unexpected response shape: {list(data.keys())}")
-    return sha
+    return sha.lower()
 
 
 def _load_mirrors() -> dict:
     try:
-        return json.loads(MIRRORS_JSON.read_text(encoding="utf-8"))
+        return _loads_strict(MIRRORS_JSON.read_text(encoding="utf-8"))
     except OSError as exc:
         print(f"error: cannot read {MIRRORS_JSON}: {exc}", file=sys.stderr)
         sys.exit(2)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, ValueError) as exc:
         print(f"error: invalid JSON in {MIRRORS_JSON}: {exc}", file=sys.stderr)
         sys.exit(2)
 
@@ -130,9 +320,6 @@ def _check_one(entry: dict, canonical_sha: str, timeout: int, allowed_hosts: fro
     result["canonical_sha"] = canonical_sha
 
     if mirror_sha == canonical_sha:
-        result["status"] = "in_sync"
-    elif canonical_sha.startswith(mirror_sha) or mirror_sha.startswith(canonical_sha):
-        # abbreviated SHA match
         result["status"] = "in_sync"
     else:
         result["status"] = "diverged"

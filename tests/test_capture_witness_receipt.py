@@ -13,14 +13,18 @@ receipt each have to appear in the manifest as what happened.
 
 from __future__ import annotations
 
+import email.message
 import hashlib
+import io
 import json
 import socket
 import sys
 import tempfile
 import unittest
+import urllib.request
+import urllib.response
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "tools"))
@@ -90,11 +94,10 @@ class CaptureTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name) / "capture"
-        with patch.object(cwr.urllib.request, "build_opener", return_value=Mock(open=transport)):
-            code = cwr.capture(
-                checkpoint_path=PACKET / "checkpoint-1.json", out=out, witness_base=BASE,
-                expected_log_id=LOG_ID, registry_key=REGISTRY_KEY, witness_key=WITNESS_KEY,
-                **kwargs)
+        code = cwr.capture(
+            checkpoint_path=PACKET / "checkpoint-1.json", out=out, witness_base=BASE,
+            expected_log_id=LOG_ID, registry_key=REGISTRY_KEY, witness_key=WITNESS_KEY,
+            opener=transport, **kwargs)
         manifest = json.loads((out / "capture-manifest.json").read_text())
         verification = json.loads((out / "verification.json").read_text())
         return code, out, manifest, verification, transport
@@ -197,12 +200,11 @@ class CaptureTests(unittest.TestCase):
         transport = _Transport({})
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        with patch.object(cwr.urllib.request, "build_opener", return_value=Mock(open=transport)):
-            with self.assertRaises(ValueError) as caught:
-                cwr.capture(checkpoint_path=PACKET / "checkpoint-1.json",
-                            out=Path(tmp.name) / "capture", witness_base="http://witness.example",
-                            expected_log_id=LOG_ID, registry_key=REGISTRY_KEY,
-                            witness_key=WITNESS_KEY)
+        with self.assertRaises(ValueError) as caught:
+            cwr.capture(checkpoint_path=PACKET / "checkpoint-1.json",
+                        out=Path(tmp.name) / "capture", witness_base="http://witness.example",
+                        expected_log_id=LOG_ID, registry_key=REGISTRY_KEY,
+                        witness_key=WITNESS_KEY, opener=transport)
         self.assertIn("https only", str(caught.exception))
         self.assertEqual(transport.seen, [])
 
@@ -210,6 +212,40 @@ class CaptureTests(unittest.TestCase):
         self.assertIsNotNone(
             cwr.check_url_allowed("https://elsewhere.example/did.json",
                                   frozenset({"witness.agentactioncapsule.org"})))
+
+    def test_rejects_non_global_ip_literals(self):
+        for host in ("169.254.169.254", "127.0.0.1", "[::1]"):
+            with self.subTest(host=host):
+                reason = cwr.check_url_allowed(f"https://{host}/capture", frozenset({host.strip("[]")}))
+                self.assertIsNotNone(reason)
+                self.assertIn("non-global IP literal", reason)
+
+    def test_rejects_non_canonical_numeric_ipv4_hosts(self):
+        for host in ("0177.0.0.1", "127.1", "127.0.1", "10.1", "0x7f.0.0.1", "0x7f000001", "2130706433"):
+            with self.subTest(host=host):
+                reason = cwr.check_url_allowed(f"https://{host}/capture", frozenset({host}))
+                self.assertIsNotNone(reason)
+                self.assertIn("non-canonical numeric IPv4", reason)
+
+    def test_rejects_internal_or_single_label_hostnames(self):
+        for host in (
+            "localhost",
+            "svc.localhost",
+            "svc.local",
+            "metadata.google.internal",
+            "api.internal",
+            "singlelabel",
+        ):
+            with self.subTest(host=host):
+                reason = cwr.check_url_allowed(f"https://{host}/capture", frozenset({host}))
+                self.assertIsNotNone(reason)
+                self.assertIn("internal hostname", reason)
+
+    def test_same_host_different_port_is_not_same_origin(self):
+        allowed = frozenset({("https", "witness.example", 443)})
+        self.assertIsNone(cwr.check_url_allowed("https://witness.example/capture", allowed))
+        self.assertIsNotNone(cwr.check_url_allowed("https://witness.example:8443/capture", allowed))
+        self.assertIsNotNone(cwr.check_url_allowed("https://witness.example:2375/capture", allowed))
 
     def test_cli_rejects_a_plaintext_base_with_exit_two(self):
         tmp = tempfile.TemporaryDirectory()
@@ -230,6 +266,81 @@ class CaptureTests(unittest.TestCase):
             code, _, _, verification, _ = self._run(_routes())
         self.assertEqual(code, 0)
         self.assertTrue(verification["verified"])
+
+    def test_capture_rejects_invalid_direct_checkpoint_bytes(self):
+        bad_payloads = (
+            b'{"v":1,"v":2}',
+            b'{"v":NaN}',
+            b'{"v":Infinity}',
+        )
+        for payload in bad_payloads:
+            with self.subTest(payload=payload.decode("utf-8")):
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ValueError):
+                        cwr.capture(
+                            checkpoint_bytes=payload,
+                            out=Path(tmp) / "capture",
+                            witness_base=BASE,
+                            expected_log_id=LOG_ID,
+                            registry_key=REGISTRY_KEY,
+                            witness_key=WITNESS_KEY,
+                        )
+
+    def test_capture_scopes_allowlist_per_origin(self):
+        witness_base = "https://witness.example"
+        did_url = "https://did.example/.well-known/did.json"
+        post_url = witness_base + "/checkpoints"
+        readback_url = witness_base + "/checkpoints/" + cwr.urllib.parse.quote(LOG_ID)
+        inclusion_url = witness_base + "/v1/inclusion/" + SIGNING_DIGEST
+        seen = []
+
+        class FakeNetwork(urllib.request.BaseHandler):
+            handler_order = 100
+
+            def https_open(self, req):
+                seen.append(req.full_url)
+                headers = email.message.Message()
+                if req.full_url == post_url:
+                    headers["Location"] = did_url
+                    resp = urllib.response.addinfourl(
+                        io.BytesIO(b""), headers, req.full_url, 302
+                    )
+                    resp.msg = "Found"
+                    return resp
+                body = {
+                    readback_url: archived("witness-readback.json"),
+                    inclusion_url: archived("witness-inclusion.json"),
+                    did_url: b'{"id":"did:web:did.example"}',
+                }[req.full_url]
+                resp = urllib.response.addinfourl(
+                    io.BytesIO(body), headers, req.full_url, 200
+                )
+                resp.msg = "OK"
+                return resp
+
+        def fake_build_opener(allowed_hosts):
+            return urllib.request.build_opener(
+                FakeNetwork(), cwr._make_redirect_handler(allowed_hosts)
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "capture"
+            with patch.object(cwr, "_build_opener", side_effect=fake_build_opener):
+                code = cwr.capture(
+                    checkpoint_path=PACKET / "checkpoint-1.json",
+                    out=out,
+                    witness_base=witness_base,
+                    expected_log_id=LOG_ID,
+                    registry_key=REGISTRY_KEY,
+                    witness_key=WITNESS_KEY,
+                    did_url=did_url,
+                )
+            manifest = json.loads((out / "capture-manifest.json").read_text())
+
+        self.assertEqual(code, 1)
+        post_event = next(e for e in manifest["events"] if e["response_file"] == "witness-post.json")
+        self.assertEqual(post_event["status"], 302)
+        self.assertEqual(seen.count(did_url), 1)  # direct DID fetch only, no redirect follow
 
 
 class ExtractFromRegistryEntryTests(unittest.TestCase):
@@ -301,12 +412,11 @@ class ExtractFromRegistryEntryTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name) / "capture"
         extracted, _ = cwr.checkpoint_from_registry_entry(self.ENTRY)
-        with patch.object(cwr.urllib.request, "build_opener", return_value=Mock(open=transport)):
-            code = cwr.capture(
-                checkpoint_bytes=extracted, out=out, witness_base=BASE,
-                expected_log_id=LOG_ID, registry_key=REGISTRY_KEY,
-                witness_key=WITNESS_KEY,
-                source_path="registry/2026/09/01.ndjson")
+        code = cwr.capture(
+            checkpoint_bytes=extracted, out=out, witness_base=BASE,
+            expected_log_id=LOG_ID, registry_key=REGISTRY_KEY,
+            witness_key=WITNESS_KEY, opener=transport,
+            source_path="registry/2026/09/01.ndjson")
         self.assertEqual(code, 0)
         verification = json.loads((out / "verification.json").read_text())
         self.assertTrue(verification["verified"], verification)
@@ -323,7 +433,8 @@ class ExtractFromRegistryEntryTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name) / "capture"
-        with patch.object(cwr.urllib.request, "build_opener", return_value=Mock(open=transport)):
+        with patch.object(cwr, "_build_opener") as build_opener:
+            build_opener.return_value.open = transport
             code = cwr.main([
                 "--registry-entry", str(self.ENTRY),
                 "--out", str(out),
@@ -392,6 +503,88 @@ class ExtractFromRegistryEntryTests(unittest.TestCase):
                 cwr.checkpoint_from_registry_entry(path)
         self.assertIn("missing signed field", str(ctx.exception))
         self.assertIn("root", str(ctx.exception))
+
+    def test_request_rejects_redirects_to_http_or_disallowed_hosts(self):
+        import email.message
+        import io
+        import urllib.request
+        import urllib.response
+
+        allowed_url = "https://witness.agentactioncapsule.org/v1/inclusion/abc"
+        allowed_hosts = frozenset({"witness.agentactioncapsule.org"})
+
+        for target in (
+            "http://witness.agentactioncapsule.org/v1/inclusion/abc",
+            "https://witness.agentactioncapsule.org:8443/v1/inclusion/abc",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://evil.example/inclusion",
+        ):
+            class FakeRedirectNetwork(urllib.request.BaseHandler):
+                handler_order = 100
+
+                def https_open(self, req):
+                    headers = email.message.Message()
+                    if req.full_url == allowed_url:
+                        headers["Location"] = target
+                        resp = urllib.response.addinfourl(
+                            io.BytesIO(b""), headers, req.full_url, 302
+                        )
+                        resp.msg = "Found"
+                        return resp
+                    resp = urllib.response.addinfourl(
+                        io.BytesIO(b'{"receipt_b64":"ok"}'), headers, req.full_url, 200
+                    )
+                    resp.msg = "OK"
+                    return resp
+
+                def http_open(self, req):
+                    headers = email.message.Message()
+                    resp = urllib.response.addinfourl(
+                        io.BytesIO(b'{"receipt_b64":"ok"}'), headers, req.full_url, 200
+                    )
+                    resp.msg = "OK"
+                    return resp
+
+            opener = urllib.request.build_opener(
+                FakeRedirectNetwork, cwr._make_redirect_handler(allowed_hosts)
+            )
+            obs = cwr.request(allowed_url, allowed_hosts, timeout=5, opener=opener)
+            self.assertEqual(obs["status"], 302, target)
+
+            # Also exercise the default request(..., opener=None) path directly
+            def fake_https_open(_self_handler, req):
+                headers = email.message.Message()
+                if req.full_url == allowed_url:
+                    headers["Location"] = target
+                    resp = urllib.response.addinfourl(
+                        io.BytesIO(b""), headers, req.full_url, 302
+                    )
+                    resp.msg = "Found"
+                    return resp
+                raise AssertionError(f"unexpected follow to {req.full_url}")
+
+            with patch.object(urllib.request.HTTPSHandler, "https_open", fake_https_open):
+                obs_default = cwr.request(allowed_url, allowed_hosts, timeout=5)
+            self.assertEqual(obs_default["status"], 302, target)
+
+    def test_duplicate_keys_and_nonfinite_json_rejected_in_capture_helpers(self):
+        self.assertIsNone(cwr.receipt_of(b'{"receipt_b64":"a","receipt_b64":"b"}'))
+        self.assertIsNone(cwr.receipt_of(b'{"receipt_b64":"a","x":NaN}'))
+        self.assertIsNone(cwr.receipt_of(b'{"receipt_b64":"a","x":Infinity}'))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "dup.ndjson"
+            p.write_text('{"batch_id":"b1","batch_id":"b2","mmr_checkpoint":{}}\n', encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                cwr.checkpoint_from_registry_entry(p)
+            for idx, const in enumerate(("NaN", "Infinity", "-Infinity")):
+                bad_p = Path(tmp) / f"nonfinite_{idx}.ndjson"
+                bad_p.write_text(
+                    f'{{"batch_id":"b1","x":{const},"mmr_checkpoint":{{}}}}\n',
+                    encoding="utf-8",
+                )
+                with self.assertRaises(SystemExit):
+                    cwr.checkpoint_from_registry_entry(bad_p)
+
 
 
 if __name__ == "__main__":

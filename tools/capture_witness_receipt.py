@@ -38,7 +38,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
+import re
+import socket
 import sys
 import urllib.error
 import urllib.parse
@@ -60,6 +63,7 @@ DID_FILENAME = 'witness-did.json'
 MANIFEST_FILENAME = 'capture-manifest.json'
 VERIFICATION_FILENAME = 'verification.json'
 SUMS_FILENAME = 'SHA256SUMS'
+_NUMERICISH_LABEL_RE = re.compile(r"^[0-9a-fA-FxX]+$")
 
 
 def now_iso():
@@ -71,31 +75,182 @@ def witness_key_id(key_hex):
     return hashlib.sha256(bytes.fromhex(key_hex)).hexdigest()[:16]
 
 
-def check_url_allowed(url, allowed_hosts):
-    """Return None if url is safe to fetch, else a rejection reason.
+def _format_origin(origin):
+    scheme, host, port = origin
+    return f"{scheme}://{host}:{port}"
 
-    Mirrors the guard in check_mirrors.py. The base URL is an operator argument
-    rather than repo-controlled data, so https and an allowlist derived from
-    that base are still enforced before anything is sent.
-    """
+
+def _url_origin(url):
+    parsed = urllib.parse.urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        raise ValueError("URL has no host")
     try:
-        parsed = urllib.parse.urlparse(url)
+        port = parsed.port
     except ValueError as exc:
-        return 'cannot parse URL: ' + str(exc)
-    if parsed.scheme != 'https':
-        return 'scheme ' + repr(parsed.scheme) + ' not allowed (https only)'
-    host = (parsed.hostname or '').lower()
-    if host not in allowed_hosts:
-        return 'host ' + repr(host) + ' not in allowlist ' + repr(sorted(allowed_hosts))
-    return None
+        raise ValueError("invalid port: " + str(exc)) from exc
+    if port is None:
+        if scheme == "https":
+            port = 443
+        elif scheme == "http":
+            port = 80
+        else:
+            raise ValueError(f"scheme {scheme!r} has no default port")
+    if not 1 <= port <= 65535:
+        raise ValueError("invalid port: " + str(port))
+    return scheme, host, port
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+def _origin_from_allowlist_entry(entry):
+    if isinstance(entry, tuple) and len(entry) == 3:
+        scheme, host, port = entry
+        if not isinstance(scheme, str) or not isinstance(host, str) or type(port) is not int:
+            return None
+        scheme = scheme.lower()
+        host = host.lower().strip().strip("[]").rstrip(".")
+        if not host or not 1 <= port <= 65535:
+            return None
+        return (scheme, host, port)
+    if not isinstance(entry, str):
+        return None
+    candidate = entry.strip()
+    if not candidate:
+        return None
+    if "://" in candidate:
+        try:
+            return _url_origin(candidate)
+        except ValueError:
+            return None
+    try:
+        return _url_origin("https://" + candidate)
+    except ValueError:
         return None
 
 
-def request(url, allowed_hosts, *, timeout, body=None, content_type=None):
+def _normalize_allowed_origins(allowed_hosts):
+    origins = set()
+    for entry in allowed_hosts:
+        origin = _origin_from_allowlist_entry(entry)
+        if origin is not None:
+            origins.add(origin)
+    return frozenset(origins)
+
+
+def _ip_literal(host):
+    try:
+        return ipaddress.ip_address(host.strip('[]'))
+    except ValueError:
+        return None
+
+
+def _is_non_canonical_numeric_ipv4(host):
+    normalized = host.strip().strip("[]").lower().rstrip(".")
+    if not normalized:
+        return False
+    labels = normalized.split(".")
+    if len(labels) == 4 and all(label.isdigit() for label in labels):
+        if any(len(label) > 1 and label.startswith("0") for label in labels):
+            return True
+    parsed = _ip_literal(normalized)
+    if isinstance(parsed, ipaddress.IPv4Address):
+        return normalized != str(parsed)
+    if isinstance(parsed, ipaddress.IPv6Address):
+        return False
+    try:
+        socket.inet_aton(normalized)
+        return True
+    except OSError:
+        return all(label and _NUMERICISH_LABEL_RE.fullmatch(label) for label in labels)
+
+
+def _is_non_global_ip(host):
+    ip = _ip_literal(host)
+    if ip is None:
+        return False
+    return (not ip.is_global or ip.is_loopback or ip.is_link_local or ip.is_private
+            or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
+def _is_internal_hostname(host):
+    if _ip_literal(host) is not None:
+        return False
+    normalized = host.lower().rstrip('.')
+    if not normalized:
+        return False
+    return (normalized == 'localhost'
+            or normalized == 'metadata.google.internal'
+            or normalized.endswith('.localhost')
+            or normalized.endswith('.local')
+            or normalized.endswith('.internal')
+            or '.' not in normalized)
+
+
+def check_url_allowed(url, allowed_hosts):
+    """Return None if url is safe to fetch, else a rejection reason.
+
+    Mirrors the guard in check_mirrors.py. Validation is literal-origin
+    pre-connect policy (scheme, host, effective_port) only. It does not resolve
+    DNS and does not attest where a hostname will resolve at runtime.
+    """
+    try:
+        scheme, host, port = _url_origin(url)
+    except ValueError as exc:
+        return 'cannot parse URL: ' + str(exc)
+    if scheme != 'https':
+        return 'scheme ' + repr(scheme) + ' not allowed (https only)'
+    if _is_non_canonical_numeric_ipv4(host):
+        return 'non-canonical numeric IPv4 host ' + repr(host) + ' not allowed'
+    if _is_non_global_ip(host):
+        return 'non-global IP literal ' + repr(host) + ' not allowed'
+    if _is_internal_hostname(host):
+        return 'internal hostname ' + repr(host) + ' not allowed'
+    origins = _normalize_allowed_origins(allowed_hosts)
+    target = (scheme, host, port)
+    if target not in origins:
+        return (
+            'origin ' + repr(_format_origin(target))
+            + ' not in allowlist ' + repr(sorted(_format_origin(o) for o in origins))
+        )
+    return None
+
+
+def _loads_strict(raw):
+    def _unique(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError('duplicate JSON key: ' + k)
+            out[k] = v
+        return out
+
+    def _no_nonfinite(token):
+        raise ValueError('non-finite JSON constant: ' + token)
+
+    text = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw
+    return json.loads(text, object_pairs_hook=_unique, parse_constant=_no_nonfinite)
+
+
+def _make_redirect_handler(allowed_hosts):
+    class _AllowlistRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            reason = check_url_allowed(newurl, allowed_hosts)
+            if reason is not None:
+                raise urllib.error.HTTPError(
+                    req.full_url, code,
+                    'refusing redirect to ' + newurl + ': ' + reason,
+                    headers, fp,
+                )
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return _AllowlistRedirectHandler()
+
+
+def _build_opener(allowed_hosts):
+    return urllib.request.build_opener(_make_redirect_handler(allowed_hosts))
+
+
+def request(url, allowed_hosts, *, timeout, body=None, content_type=None, opener=None):
     """Perform one request and return an observation of what came back.
 
     Never raises for an HTTP error status or a transport failure. The caller
@@ -111,8 +266,12 @@ def request(url, allowed_hosts, *, timeout, body=None, content_type=None):
     req = urllib.request.Request(url, data=body, headers=headers,
                                  method='POST' if body is not None else 'GET')
     observation = {'method': req.get_method(), 'url': url}
+    if opener is not None:
+        open_fn = opener.open if hasattr(opener, 'open') else opener
+    else:
+        open_fn = _build_opener(allowed_hosts).open
     try:
-        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as response:
+        with open_fn(req, timeout=timeout) as response:
             observation['status'] = response.status
             observation['body'] = response.read()
     except urllib.error.HTTPError as exc:
@@ -131,7 +290,7 @@ def receipt_of(body):
     if not body:
         return None
     try:
-        parsed = json.loads(body)
+        parsed = _loads_strict(body)
     except ValueError:
         return None
     return parsed.get('receipt_b64') if isinstance(parsed, dict) else None
@@ -169,8 +328,8 @@ def checkpoint_from_registry_entry(path, batch_id=None):
         if not line.strip():
             continue
         try:
-            entry = json.loads(line)
-        except json.JSONDecodeError as exc:
+            entry = _loads_strict(line)
+        except (json.JSONDecodeError, ValueError) as exc:
             raise SystemExit('error: ' + str(path) + ':' + str(lineno) + ': invalid JSON: ' + str(exc))
         if not isinstance(entry, dict):
             raise SystemExit('error: ' + str(path) + ':' + str(lineno) + ': entry is not a JSON object')
@@ -198,35 +357,51 @@ def checkpoint_from_registry_entry(path, batch_id=None):
 
 def capture(*, out, witness_base, expected_log_id, registry_key, witness_key,
             checkpoint_path=None, checkpoint_bytes=None, did_url=None,
-            source_commit=None, source_path=None, timeout=30):
+            source_commit=None, source_path=None, timeout=30, opener=None):
     if (checkpoint_path is None) == (checkpoint_bytes is None):
         raise SystemExit('error: pass exactly one of checkpoint_path or checkpoint_bytes')
     if checkpoint_bytes is None:
         checkpoint_bytes = checkpoint_path.read_bytes()
-    checkpoint = json.loads(checkpoint_bytes)
+    checkpoint = _loads_strict(checkpoint_bytes)
     digest = vwr.signing_body_digest(vwr.signing_body(checkpoint)).hex()
 
     base = witness_base.rstrip('/')
-    allowed_hosts = frozenset(
-        host for host in ((urllib.parse.urlparse(url).hostname or '').lower()
-                          for url in (base, did_url) if url) if host)
+    witness_origin = _origin_from_allowlist_entry(base)
+    if witness_origin is None:
+        raise ValueError('invalid witness_base URL: ' + base)
+    witness_allowed = frozenset({witness_origin})
+    base_reason = check_url_allowed(base + '/checkpoints', witness_allowed)
+    if base_reason is not None:
+        raise ValueError('refusing witness_base ' + base + ': ' + base_reason)
+
+    did_allowed = frozenset()
+    if did_url:
+        did_origin = _origin_from_allowlist_entry(did_url)
+        if did_origin is None:
+            raise ValueError('invalid did_url: ' + did_url)
+        did_allowed = frozenset({did_origin})
+        did_reason = check_url_allowed(did_url, did_allowed)
+        if did_reason is not None:
+            raise ValueError('refusing did_url ' + did_url + ': ' + did_reason)
 
     out.mkdir(parents=True, exist_ok=True)
     (out / CHECKPOINT_FILENAME).write_bytes(checkpoint_bytes)
 
     planned = [
-        (POST_FILENAME, base + '/checkpoints', checkpoint_bytes),
-        (READBACK_FILENAME, base + '/checkpoints/' + urllib.parse.quote(expected_log_id), None),
-        (INCLUSION_FILENAME, base + '/v1/inclusion/' + digest, None),
+        (POST_FILENAME, base + '/checkpoints', checkpoint_bytes, witness_allowed),
+        (READBACK_FILENAME, base + '/checkpoints/' + urllib.parse.quote(expected_log_id),
+         None, witness_allowed),
+        (INCLUSION_FILENAME, base + '/v1/inclusion/' + digest, None, witness_allowed),
     ]
     if did_url:
-        planned.append((DID_FILENAME, did_url, None))
+        planned.append((DID_FILENAME, did_url, None, did_allowed))
 
     events = []
     failures = []
-    for filename, url, body in planned:
+    for filename, url, body, allowed_hosts in planned:
         observation = request(url, allowed_hosts, timeout=timeout, body=body,
-                              content_type=CHECKPOINT_CONTENT_TYPE if body is not None else None)
+                              content_type=CHECKPOINT_CONTENT_TYPE if body is not None else None,
+                              opener=opener)
         event = {'method': observation['method'], 'url': url, 'status': observation['status'],
                  'response_file': filename, 'captured_at': observation['captured_at']}
         if observation['body'] is None:
@@ -239,7 +414,7 @@ def capture(*, out, witness_base, expected_log_id, registry_key, witness_key,
                 failures.append(filename + ': HTTP ' + str(observation['status']))
         events.append(event)
 
-    carriers = [name for name, _, _ in planned if name != DID_FILENAME]
+    carriers = [name for name, _, _, _ in planned if name != DID_FILENAME]
     receipts = {name: receipt_of((out / name).read_bytes()) for name in carriers
                 if (out / name).exists()}
     identical = (len(receipts) == len(carriers)
