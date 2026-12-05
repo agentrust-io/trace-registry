@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import email.message
+import io
 import json
 import sys
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import urllib.request
+import urllib.response
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -238,22 +240,41 @@ class TestSSRFGuard(unittest.TestCase):
     """Fix #3: head_api fetches are restricted to https + a host allowlist."""
 
     def test_check_url_allowed_rejects_scheme_and_host(self):
-        allowed = frozenset({"api.github.com"})
+        allowed = frozenset({("https", "api.github.com", 443)})
         self.assertIsNotNone(check_mirrors._check_url_allowed("http://api.github.com/x", allowed))
         self.assertIsNotNone(check_mirrors._check_url_allowed("file:///etc/passwd", allowed))
         self.assertIsNotNone(check_mirrors._check_url_allowed("https://169.254.169.254/x", allowed))
         self.assertIsNotNone(check_mirrors._check_url_allowed("https://evil.example.com/x", allowed))
         self.assertIsNone(check_mirrors._check_url_allowed("https://api.github.com/x", allowed))
+        self.assertIsNotNone(check_mirrors._check_url_allowed("https://api.github.com:8443/x", allowed))
 
     def test_config_does_not_admit_non_global_ip_literals(self):
         for host in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "[::1]", "[fc00::1]"):
             with self.subTest(host=host):
                 config = {"canonical": {"head_api": f"https://{host}/head"}}
-                self.assertNotIn(host.strip("[]"), check_mirrors._allowed_hosts_from_config(config))
+                self.assertNotIn(
+                    ("https", host.strip("[]"), 443),
+                    check_mirrors._allowed_hosts_from_config(config),
+                )
         hosts = check_mirrors._allowed_hosts_from_config(
             {"canonical": {"head_api": "https://8.8.8.8/head"}}
         )
-        self.assertIn("8.8.8.8", hosts)
+        self.assertIn(("https", "8.8.8.8", 443), hosts)
+
+    def test_non_canonical_numeric_ipv4_is_rejected_and_not_allowlisted(self):
+        for host in ("0177.0.0.1", "127.1", "127.0.1", "10.1", "0x7f.0.0.1", "0x7f000001", "2130706433"):
+            with self.subTest(host=host):
+                reason = check_mirrors._check_url_allowed(
+                    f"https://{host}/head",
+                    frozenset({host, ("https", host, 443)}),
+                )
+                self.assertIsNotNone(reason)
+                self.assertIn("non-canonical numeric IPv4", reason)
+                config = {"canonical": {"head_api": f"https://{host}/head"}}
+                self.assertNotIn(
+                    ("https", host, 443),
+                    check_mirrors._allowed_hosts_from_config(config),
+                )
 
     def test_explicit_allowlist_does_not_override_non_global_ip_refusal(self):
         for host in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "[::1]", "[fc00::1]"):
@@ -294,20 +315,20 @@ class TestSSRFGuard(unittest.TestCase):
                 ],
             }
         )
-        self.assertNotIn("localhost", hosts)
-        self.assertNotIn("metadata.google.internal", hosts)
-        self.assertNotIn("runner.internal", hosts)
-        self.assertNotIn("singlelabel", hosts)
+        self.assertNotIn(("https", "localhost", 443), hosts)
+        self.assertNotIn(("https", "metadata.google.internal", 443), hosts)
+        self.assertNotIn(("https", "runner.internal", 443), hosts)
+        self.assertNotIn(("https", "singlelabel", 443), hosts)
 
     def test_allowlist_extended_from_config(self):
         config = _fake_mirrors_json([
             _mirror_entry("M", "org/m"),  # head_api on api.github.com
-            {"name": "Custom", "head_api": "https://mirror.example.org/commits/HEAD"},
+            {"name": "Custom", "head_api": "https://mirror.example.org:8443/commits/HEAD"},
         ])
         hosts = check_mirrors._allowed_hosts_from_config(config)
-        self.assertIn("api.github.com", hosts)
-        self.assertIn("mirror.example.org", hosts)
-        self.assertNotIn("evil.example.com", hosts)
+        self.assertIn(("https", "api.github.com", 443), hosts)
+        self.assertIn(("https", "mirror.example.org", 8443), hosts)
+        self.assertNotIn(("https", "evil.example.com", 443), hosts)
 
     def test_fetch_json_refuses_disallowed_url(self):
         with self.assertRaises(ValueError):
@@ -318,6 +339,12 @@ class TestSSRFGuard(unittest.TestCase):
             check_mirrors._fetch_json(
                 "https://evil.example.com/x", 5, frozenset({"api.github.com"})
             )
+
+    def test_same_host_different_port_is_not_same_origin(self):
+        allowed = frozenset({("https", "witness.example", 443)})
+        self.assertIsNone(check_mirrors._check_url_allowed("https://witness.example/path", allowed))
+        self.assertIsNotNone(check_mirrors._check_url_allowed("https://witness.example:8443/path", allowed))
+        self.assertIsNotNone(check_mirrors._check_url_allowed("https://witness.example:2375/path", allowed))
 
 
 class TestGetHeadSha(unittest.TestCase):
@@ -359,7 +386,7 @@ class TestGetHeadSha(unittest.TestCase):
             check_mirrors._loads_strict('{"sha": Infinity}')
 
     def test_redirect_handler_rejects_disallowed_host_or_http(self):
-        handler = check_mirrors._make_redirect_handler(frozenset({"api.github.com"}))
+        handler = check_mirrors._make_redirect_handler(frozenset({("https", "api.github.com", 443)}))
         import urllib.request
 
         req = urllib.request.Request("https://api.github.com/repos/x/y/commits/HEAD")
@@ -375,6 +402,10 @@ class TestGetHeadSha(unittest.TestCase):
             handler.redirect_request(
                 req, None, 302, "Found", {}, "https://mirror.example.org/commits/HEAD"
             )
+        with self.assertRaises(urllib.error.HTTPError):
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "https://api.github.com:8443/repos/x/y/commits/HEAD"
+            )
         follow = handler.redirect_request(
             req, None, 302, "Found", {}, "https://api.github.com/repos/x/y/commits/HEAD"
         )
@@ -385,48 +416,42 @@ class TestGetHeadSha(unittest.TestCase):
 class TestFetchJsonRedirectFlow(unittest.TestCase):
     def test_fetch_json_follows_allowlisted_redirect(self):
         seen = []
+        start_url = "https://api.github.com/start"
+        final_url = "https://api.github.com/final"
 
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                seen.append(self.path)
-                if self.path == "/start":
-                    self.send_response(302)
-                    self.send_header("Location", "/final")
-                    self.end_headers()
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"sha": "a" * 40}).encode("utf-8"))
+        class FakeNetwork(urllib.request.BaseHandler):
+            handler_order = 100
 
-            def log_message(self, *_args):
-                pass
+            def https_open(self, req):
+                seen.append(req.full_url)
+                headers = email.message.Message()
+                if req.full_url == start_url:
+                    headers["Location"] = final_url
+                    resp = urllib.response.addinfourl(
+                        io.BytesIO(b""), headers, req.full_url, 302
+                    )
+                    resp.msg = "Found"
+                    return resp
+                resp = urllib.response.addinfourl(
+                    io.BytesIO(json.dumps({"sha": "a" * 40}).encode("utf-8")),
+                    headers,
+                    req.full_url,
+                    200,
+                )
+                resp.msg = "OK"
+                return resp
 
-        server = HTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(
-            target=lambda: server.serve_forever(poll_interval=0.01), daemon=True
-        )
-        thread.start()
-        try:
-            start_url = f"http://127.0.0.1:{server.server_port}/start"
-            original_check = check_mirrors._check_url_allowed
+        real_build_opener = urllib.request.build_opener
 
-            def allow_loopback_http(url, allowed_hosts):
-                parsed = urllib.parse.urlparse(url)
-                host = (parsed.hostname or "").lower()
-                if parsed.scheme == "http" and host in allowed_hosts:
-                    return None
-                return original_check(url, allowed_hosts)
+        def fake_build_opener(*handlers):
+            return real_build_opener(FakeNetwork(), *handlers)
 
-            with patch.object(check_mirrors, "_check_url_allowed", side_effect=allow_loopback_http):
-                data = check_mirrors._fetch_json(start_url, 2, frozenset({"127.0.0.1"}))
-        finally:
-            server.shutdown()
-            thread.join(timeout=2)
-            server.server_close()
-
+        with patch.object(check_mirrors.urllib.request, "build_opener", side_effect=fake_build_opener):
+            data = check_mirrors._fetch_json(
+                start_url, 2, frozenset({("https", "api.github.com", 443)})
+            )
         self.assertEqual(data["sha"], "a" * 40)
-        self.assertEqual(seen, ["/start", "/final"])
+        self.assertEqual(seen, [start_url, final_url])
 
 
 
