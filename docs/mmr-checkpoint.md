@@ -181,6 +181,8 @@ Its checkpoint does not use -02's wire form. It is the JSON object in "How it wo
 signed with Ed25519 over a JSON digest, where -02 specifies a COSE_Sign1 with CWT claims.
 A CLL or SCITT verifier cannot check a registry checkpoint as published; the mapping
 below shows how the fields correspond, and the registry does not emit the COSE form.
+The compatibility claim here is the MMR construction and proof mechanics, not full
+checkpoint-discipline conformance to every -02 checkpoint policy.
 
 The -02 known-answer vectors are generated from the draft text, not from any
 implementation, on top of the MMR profile (`draft-bryce-cose-receipts-mmr-profile-03`,
@@ -204,14 +206,14 @@ refresh the vectors and the revision named here together.
 |---|---|---|
 | `kind` = `cll-checkpoint` | `kind` = `mmr_checkpoint`, `v` = 1 | |
 | `log_size` | `mmr_size` | The MMR node count, a complete size, as in -02. |
-| `commitment` | `root` | -02 commits the peaks concatenated, tallest first. The registry commits the bagged root of the same peaks (`root_from_peaks`). The full peak list is `consistency_proof.new_peaks`. |
+| `commitment` | `root` | -02 commits the peaks concatenated, tallest first. The registry commits the bagged root of the same peaks (`root_from_peaks`). For checkpoints that carry a proof, the peak list is `consistency_proof.new_peaks`; first and no-growth checkpoints have no proof, so this JSON form carries no explicit peak list for them. |
 | `prev_size` | `prev_size` | 0 on a first checkpoint. |
 | `prev_commitment` | `prev_root` | Empty string on a first checkpoint. |
 | `issued_at` | `timestamp` | |
 | `consistency_proof`: `[tree-size-1, tree-size-2, consistency-paths, right-peaks]` | `consistency_proof`: `size_a`, `size_b`, `old_peaks`, `witness`, `new_peaks` | `witness` is the consistency-paths. `old_peaks` are the peaks of `prev_commitment`. `new_peaks` are the peaks the paths reach followed by the right-peaks, which is the whole accumulator at `mmr_size`. The registry's proof is outside its signature. |
-| CWT claim `sub`, the log | `log_id` | |
+| CWT identity `(iss, sub)` | `log_id` | Partial mapping: the registry maps `sub -> log_id` and carries no `iss` field. |
 | COSE `kid`, `alg` -19 | `key_id`, `signature` | Raw Ed25519 key. The signature covers the JSON signing body. |
-| `cadence`, `leaf_count` | not carried | `leaf_count` is `trace_verify._mmr.leaf_count(mmr_size)`. |
+| `cadence`, `leaf_count` | not carried | `leaf_count` is `trace_verify._mmr.leaf_count(mmr_size)`. The registry carries no `cadence`, so this is not full -02 checkpoint-discipline conformance. |
 
 ### Where `trace_verify` differs from -02
 
@@ -222,6 +224,16 @@ refresh the vectors and the revision named here together.
 - **A proof on a first checkpoint.** -02 refuses it. `verify_checkpoint_chain` does not
   read the proof of a first checkpoint: it is outside the signed body and the registry
   never emits one.
+- **No key-rotation statement.** CLL-02 §2 allows rotation by appending a statement
+  signed by the old key that names the new key. The registry checkpoint JSON has no
+  rotation statement, so `verify_checkpoint_link` refuses any `key_id` change as a
+  continuity break.
+- **Partial log-identity model.** -02 identifies a log by `(iss, sub)`. The registry
+  only carries `log_id` (mapped from `sub`), so a mid-chain identity switch is enforced
+  on that one field.
+- **No declared cadence policy.** CLL-02 §4.4 requires a declared cadence once
+  publication starts. The registry does not carry cadence, so its conformance claim is
+  MMR construction compatibility, not full checkpoint-discipline policy parity.
 - **Wire encoding.** -02 requires the commitment to be one byte string and the proof to
   be the profile's CBOR array, and refuses the earlier CBOR-array commitment and
   `size_a`/`size_b`/`old_peaks`/`witness`/`new_peaks` map. Those rules have no
@@ -230,9 +242,11 @@ refresh the vectors and the revision named here together.
 `tests/test_mmr_kat39.py` pins each difference, so changing one is a decision that
 updates this list. Every other negative vector is refused by `verify_checkpoint_chain`:
 a wrong `log_size`, an incomplete size, a missing, tampered, mis-sized or mis-ordered
-proof, a commitment that does not extend the previous one, a skipped registration and a
-per-checkpoint log identity. The `leaf_count` rule is held by the MMR layer's arithmetic,
-because the registry's checkpoint has no `leaf_count`.
+proof, a commitment that does not extend the previous one, and a skipped registration.
+The upstream `sub-per-checkpoint-is-first-seen` vector is marked there as a first-seen
+identity case; in this mapping it is treated as an identity-switch continuity case and is
+refused with `log_id mismatch`. The `leaf_count` rule is held by the MMR layer's
+arithmetic, because the registry's checkpoint has no `leaf_count`.
 
 ## Compatibility with capsule-emit / capsule-ledger
 

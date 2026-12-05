@@ -530,7 +530,10 @@ class TestCll02ChainVerification(Cll02Chain):
 
 class TestCll02Negative(Cll02Chain):
     PROOF_FAILS = "MMR consistency proof does not verify"
-    # vector id -> (honest checkpoints already registered, how the chain verifier refuses it)
+    # vector id -> (honest checkpoints already registered, how the chain verifier refuses it).
+    # Includes sub-per-checkpoint-is-first-seen: upstream marks it as a
+    # first-seen identity case, and this JSON mapping treats it as an identity
+    # switch mid-chain (`sub` -> `log_id`), so the chain verifier still refuses it.
     REFUSED = {
         "fail-log-size-is-leaf-count": (("cp1",), PROOF_FAILS),
         "fail-log-size-incomplete": (("cp1",), PROOF_FAILS),
@@ -569,6 +572,14 @@ class TestCll02Negative(Cll02Chain):
                 self.assertFalse(ok)
                 self.assertEqual(len(errors), 1)
                 self.assertIn(reason, errors[0])
+
+    def test_sub_per_checkpoint_first_seen_is_treated_as_an_identity_switch_case(self):
+        vector = self.negatives["sub-per-checkpoint-is-first-seen"]
+        self.assertEqual(vector.get("expected_result"), "first-seen")
+        ok, errors = checkpoint.verify_checkpoint_chain([self.cp["cp1"], _negative(vector)])
+        self.assertFalse(ok)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("log_id mismatch", errors[0])
 
     def test_size_rules_are_the_mmr_layers(self):
         incomplete = _claims(self.negatives["fail-log-size-incomplete"])
