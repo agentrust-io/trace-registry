@@ -281,6 +281,37 @@ class TestCheckpointRecord(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     CheckpointRecord.from_dict(bad)
 
+    def test_signed_structurally_invalid_consistency_proofs_are_rejected_on_all_paths(self):
+        valid_cp = _signed_continuation_checkpoint()
+        proof = valid_cp.consistency_proof
+        extra = "11" * 32
+        witness_with_extra_node = (proof.witness[0] + (extra,),) + proof.witness[1:]
+        for label, bad_proof, message in (
+            (
+                "wrong_old_peaks_length",
+                replace(proof, old_peaks=proof.old_peaks + (extra,)),
+                "old_peaks length must match peaks\\(size_a\\)",
+            ),
+            (
+                "wrong_new_peaks_length",
+                replace(proof, new_peaks=proof.new_peaks + (extra,)),
+                "new_peaks length must match peaks\\(size_b\\)",
+            ),
+            (
+                "wrong_witness_length",
+                replace(proof, witness=proof.witness + ((),)),
+                "witness length must match peaks\\(size_a\\)",
+            ),
+            (
+                "wrong_witness_path_length",
+                replace(proof, witness=witness_with_extra_node),
+                "witness path length must match the MMR structure",
+            ),
+        ):
+            with self.subTest(case=label):
+                bad_cp = _signed_continuation_checkpoint(consistency_proof=bad_proof)
+                self._assert_signed_rejected_from_dict_offline_and_chain(bad_cp, message)
+
     def _assert_rejected_on_every_path(self, cp, message):
         # The signature does not cover consistency_proof, so it stays valid.
         self.assertTrue(_signature_verifies(cp))

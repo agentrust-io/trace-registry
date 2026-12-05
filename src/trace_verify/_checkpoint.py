@@ -174,6 +174,37 @@ def _validate_consistency_proof(consistency_proof: object, prev_size: int, mmr_s
         or any(not isinstance(w, (tuple, list)) for w in consistency_proof.witness)
     ):
         raise ValueError("consistency_proof peak and witness fields must be sequences")
+    old_peak_positions = _mmr.peaks(consistency_proof.size_a)
+    new_peak_positions = _mmr.peaks(consistency_proof.size_b)
+    if len(consistency_proof.old_peaks) != len(old_peak_positions):
+        raise ValueError(
+            "consistency_proof old_peaks length must match peaks(size_a), "
+            f"got old_peaks={len(consistency_proof.old_peaks)} expected={len(old_peak_positions)}"
+        )
+    if len(consistency_proof.new_peaks) != len(new_peak_positions):
+        raise ValueError(
+            "consistency_proof new_peaks length must match peaks(size_b), "
+            f"got new_peaks={len(consistency_proof.new_peaks)} expected={len(new_peak_positions)}"
+        )
+    if len(consistency_proof.witness) != len(old_peak_positions):
+        raise ValueError(
+            "consistency_proof witness length must match peaks(size_a), "
+            f"got witness={len(consistency_proof.witness)} expected={len(old_peak_positions)}"
+        )
+    for i, old_peak_pos in enumerate(old_peak_positions):
+        containing_idx = _mmr._find_containing_peak(old_peak_pos, new_peak_positions)
+        if containing_idx == -1:
+            raise ValueError(
+                f"consistency_proof old peak at position {old_peak_pos} is outside peaks(size_b)"
+            )
+        new_peak_pos = new_peak_positions[containing_idx]
+        path = _mmr._locate_path(new_peak_pos, _mmr.height_at(new_peak_pos), old_peak_pos)
+        witness_path = consistency_proof.witness[i]
+        if len(witness_path) != len(path):
+            raise ValueError(
+                "consistency_proof witness path length must match the MMR structure, "
+                f"got witness[{i}]={len(witness_path)} expected={len(path)}"
+            )
     for h in (
         *consistency_proof.old_peaks,
         *consistency_proof.new_peaks,
