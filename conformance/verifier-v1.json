@@ -580,6 +580,46 @@
       },
       "expected": false,
       "id": "case-028"
+    },
+    {
+      "id": "case-029",
+      "operation": "checkpoint_signature",
+      "input": {
+        "checkpoint": {
+          "v": 1,
+          "kind": "mmr_checkpoint",
+          "log_id": "synthetic-corpus/caf\u00e9-\u65e5\u672c",
+          "mmr_size": 8,
+          "root": "977bb28753f0aee8ae1650a0997c3798030ffcb4ed5916dfbd8e5d0752383d31",
+          "prev_size": 0,
+          "prev_root": "",
+          "key_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+          "timestamp": "2026-10-25T00:00:00Z",
+          "signature": "4b5b6ee514f7b434c62fb11114c39e4d6642f00d19044405cb34e365bd6dfc5c1683ea55505f99aebd58132d66bc06822e9b65f7a4febaa902cb081aa8c0250b"
+        },
+        "trusted_key_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+      },
+      "expected": true
+    },
+    {
+      "id": "case-030",
+      "operation": "checkpoint_signature",
+      "input": {
+        "checkpoint": {
+          "v": 1,
+          "kind": "mmr_checkpoint",
+          "log_id": "synthetic-corpus/caf\u00e9-\u65e5\u672c",
+          "mmr_size": 8,
+          "root": "977bb28753f0aee8ae1650a0997c3798030ffcb4ed5916dfbd8e5d0752383d31",
+          "prev_size": 0,
+          "prev_root": "",
+          "key_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+          "timestamp": "2026-10-25T00:00:00Z",
+          "signature": "b8184b4d01e7eb2580e5ee12a0ee98dc80a868e013b99f3cfab2df60b0cc88d5062f3ad2ef1ecfa483d76300f5e6f549a961b8e406bdd735cd1f822781f3310f"
+        },
+        "trusted_key_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+      },
+      "expected": false
     }
   ]
 }

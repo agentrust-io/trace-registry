@@ -97,6 +97,32 @@ checkpoint's own signature (though key *trust*, as always, is a separate,
 out-of-band question -- same caveat as the existing producer-signature
 scheme in `docs/anchor-format.md`).
 
+### The two constructions a verifier needs
+
+These are what `trace_verify` does today; an independent verifier needs both
+to reproduce `root` and the signed bytes.
+
+**Root from peaks.** `root` is the bagged root of the MMR's peaks, listed
+left to right (tallest first). While more than one hash remains, remove the
+two rightmost, `right` (the last) and then `left` (the one before it), and
+append `SHA-256(right || left)`. There is no domain-separation byte. The one
+hash that remains is `root`. The root of an empty MMR is 32 zero bytes.
+(`trace_verify._mmr.root_from_peaks`.)
+
+**Signed bytes.** The signing body is the JSON object of the nine members
+`v`, `kind`, `log_id`, `mmr_size`, `root`, `prev_size`, `prev_root`,
+`key_id` and `timestamp`, serialised as Python's
+`json.dumps(body, sort_keys=True, separators=(",", ":"))`: keys sorted, no
+whitespace, and every character outside ASCII written as a `\uXXXX` escape
+(a surrogate pair above U+FFFF). The key signs the ASCII bytes of the
+lowercase hex SHA-256 of that string. This is not RFC 8785: for a `log_id`
+that is all ASCII the two give the same bytes, but RFC 8785 writes other
+characters as raw UTF-8, so a verifier that uses it refuses a valid
+checkpoint whose `log_id` is not ASCII. The portable corpus pins this with
+`case-029` (signed over the escaped form, accepted) and `case-030` (the same
+checkpoint signed over the RFC 8785 bytes, refused).
+(`trace_verify._checkpoint.CheckpointRecord.signing_body` and `digest`.)
+
 ## Why field equality is not enough
 
 A verifier that only checks `curr.prev_size == prev.mmr_size and

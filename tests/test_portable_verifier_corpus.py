@@ -74,9 +74,9 @@ class PortableCorpusTests(unittest.TestCase):
                 runner.run(CORPUS, [sys.executable, "-c", code])
 
     def test_exact_inventory_and_opaque_ids(self):
-        self.assertEqual(len(CORPUS["cases"]), 28)
+        self.assertEqual(len(CORPUS["cases"]), 30)
         self.assertEqual([c["id"] for c in CORPUS["cases"]],
-                         [f"case-{i:03d}" for i in range(1, 29)])
+                         [f"case-{i:03d}" for i in range(1, 31)])
 
     def test_multileaf_vectors_match_independent_reference(self):
         # Bounded RFC 6962 reference; never calls the production tree generator.
@@ -98,4 +98,4 @@ class PortableCorpusTests(unittest.TestCase):
                 bad = copy.deepcopy(data)
                 bad["audit_path"][0] = "00" * 32
                 expected.append((bad, False))
-        self.assertEqual([(c["input"], c["expected"]) for c in CORPUS["cases"][18:]], expected)
+        self.assertEqual([(c["input"], c["expected"]) for c in CORPUS["cases"][18:28]], expected)
