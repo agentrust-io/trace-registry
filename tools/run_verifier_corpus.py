@@ -27,7 +27,7 @@ def run(corpus, command):
         domains.setdefault(case["operation"], set()).add(case["expected"])
     expected_domains = {"batch_inclusion", "producer_signature", "mmr_inclusion",
                         "mmr_consistency", "checkpoint_signature"}
-    if (len(corpus["cases"]) != 30 or set(domains) != expected_domains
+    if (len(corpus["cases"]) != 32 or set(domains) != expected_domains
             or any(outcomes != {True, False} for outcomes in domains.values())):
         raise ValueError("incomplete corpus inventory")
     ids = set()

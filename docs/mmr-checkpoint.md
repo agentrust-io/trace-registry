@@ -113,14 +113,16 @@ hash that remains is `root`. The root of an empty MMR is 32 zero bytes.
 `v`, `kind`, `log_id`, `mmr_size`, `root`, `prev_size`, `prev_root`,
 `key_id` and `timestamp`, serialised as Python's
 `json.dumps(body, sort_keys=True, separators=(",", ":"))`: keys sorted, no
-whitespace, and every character outside ASCII written as a `\uXXXX` escape
-(a surrogate pair above U+FFFF). The key signs the ASCII bytes of the
-lowercase hex SHA-256 of that string. This is not RFC 8785: for a `log_id`
-that is all ASCII the two give the same bytes, but RFC 8785 writes other
-characters as raw UTF-8, so a verifier that uses it refuses a valid
-checkpoint whose `log_id` is not ASCII. The portable corpus pins this with
-`case-029` (signed over the escaped form, accepted) and `case-030` (the same
-checkpoint signed over the RFC 8785 bytes, refused).
+whitespace, and every character from U+007F upward written as a `\uXXXX`
+escape (a surrogate pair above U+FFFF). The key signs the ASCII bytes of the
+lowercase hex SHA-256 of that string. This is not RFC 8785, which writes
+U+007F and every character above it as raw UTF-8, so a verifier that uses it
+refuses a valid checkpoint whose `log_id` holds such a character. The
+portable corpus pins this twice, each time as a pair: one checkpoint signed
+over the escaped form, accepted, and the same checkpoint signed over the
+RFC 8785 bytes, refused. In `case-029` and `case-030` the `log_id` has
+characters outside ASCII. In `case-031` and `case-032` it is all ASCII and
+ends in U+007F, which the two forms still write differently.
 (`trace_verify._checkpoint.CheckpointRecord.signing_body` and `digest`.)
 
 ## Why field equality is not enough

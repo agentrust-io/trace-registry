@@ -620,6 +620,46 @@
         "trusted_key_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
       },
       "expected": false
+    },
+    {
+      "id": "case-031",
+      "operation": "checkpoint_signature",
+      "input": {
+        "checkpoint": {
+          "v": 1,
+          "kind": "mmr_checkpoint",
+          "log_id": "synthetic-corpus/ascii-del-\u007f",
+          "mmr_size": 8,
+          "root": "977bb28753f0aee8ae1650a0997c3798030ffcb4ed5916dfbd8e5d0752383d31",
+          "prev_size": 0,
+          "prev_root": "",
+          "key_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+          "timestamp": "2026-10-25T00:00:00Z",
+          "signature": "6d20ac2abddf6d827ec1b2545cb861a284bca1431a31353ed59f7e4cdda8dfafe84a62025f8157e24b697a85371e7ee9cbfb698748f87b9bba15cc2d938a8e08"
+        },
+        "trusted_key_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+      },
+      "expected": true
+    },
+    {
+      "id": "case-032",
+      "operation": "checkpoint_signature",
+      "input": {
+        "checkpoint": {
+          "v": 1,
+          "kind": "mmr_checkpoint",
+          "log_id": "synthetic-corpus/ascii-del-\u007f",
+          "mmr_size": 8,
+          "root": "977bb28753f0aee8ae1650a0997c3798030ffcb4ed5916dfbd8e5d0752383d31",
+          "prev_size": 0,
+          "prev_root": "",
+          "key_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+          "timestamp": "2026-10-25T00:00:00Z",
+          "signature": "189ab3f9d3b5f6e8dff10a3d4e7acd97250120d5f532e6a3a77cece108301784b038b408a00c15e5de823f29c870a93d49bde5e2928c82fd4f5ff6c50ce48f00"
+        },
+        "trusted_key_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+      },
+      "expected": false
     }
   ]
 }
