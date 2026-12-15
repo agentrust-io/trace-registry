@@ -848,10 +848,12 @@ class TestHTTPServer(unittest.TestCase):
             self.assertTrue(valid.rstrip().endswith("}"))
             stem = valid.rstrip()[:-1]
 
-            # An unknown member with a finite value loads: the one thing that
-            # differs below is the number.
-            latest.write_text(stem + ', "unused": 1}\n', encoding="utf-8")
+            # The unchanged checkpoint is the valid control. Unknown members
+            # are rejected even when their values are finite.
             self.assertEqual(CheckpointLog(cp_dir).latest.mmr_size, 1)
+            latest.write_text(stem + ', "unused": 1}\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "unknown fields: unused"):
+                CheckpointLog(cp_dir)
 
             for number in ("1e999", "-1e999"):
                 with self.subTest(number=number):

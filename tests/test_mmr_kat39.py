@@ -393,8 +393,15 @@ def _record(body: dict) -> checkpoint.CheckpointRecord:
     return checkpoint.CheckpointRecord.from_dict(json.loads(json.dumps(body)))
 
 
+def _raw_record(body: dict) -> checkpoint.CheckpointRecord:
+    raw = json.loads(json.dumps(body))
+    raw_cp = raw.pop("consistency_proof", None)
+    cp = core.ConsistencyProof.from_dict(raw_cp) if raw_cp is not None else None
+    return checkpoint.CheckpointRecord(**raw, consistency_proof=cp)
+
+
 def _negative(vector: dict) -> checkpoint.CheckpointRecord:
-    return _record(_registry_checkpoint(_claims(vector), log_id=vector["sub"]))
+    return _raw_record(_registry_checkpoint(_claims(vector), log_id=vector["sub"]))
 
 
 class Cll02Chain(unittest.TestCase):
@@ -632,13 +639,19 @@ class TestCll02KnownDifferences(Cll02Chain):
         self.assertFalse(ok)
         self.assertIn("non-monotonic mmr_size", reason)
 
-    def test_first_checkpoint_carrying_a_proof_is_not_refused(self):
-        # -02 refuses it (proof-unexpected). The registry's proof sits outside the
-        # signed body and a first checkpoint is never checked against one.
-        first = _negative(self.negatives["fail-proof-on-first"])
+    def test_first_checkpoint_carrying_a_proof_is_refused(self):
+        # Both -02 (proof-unexpected) and trace_verify refuse a consistency_proof on
+        # a first checkpoint (prev_size == 0).
+        vector = self.negatives["fail-proof-on-first"]
+        with self.assertRaisesRegex(ValueError, "first checkpoint must not carry consistency_proof"):
+            _record(_registry_checkpoint(_claims(vector), log_id=vector["sub"]))
+        first = _negative(vector)
         self.assertEqual(first.prev_size, 0)
         self.assertIsNotNone(first.consistency_proof)
-        self.assertEqual(checkpoint.verify_checkpoint_chain([first]), (True, []))
+        self.assertFalse(checkpoint.verify_checkpoint_signature_offline(first))
+        ok, errors = checkpoint.verify_checkpoint_chain([first])
+        self.assertFalse(ok)
+        self.assertEqual(len(errors), 1)
 
 
 if __name__ == "__main__":
