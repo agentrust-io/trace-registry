@@ -1,6 +1,6 @@
 # Portable verifier corpus, first slice
 
-`verifier-v1.json` supplies 28 offline Boolean cases for batch inclusion under
+`verifier-v1.json` supplies 32 offline Boolean cases for batch inclusion under
 both registered canonicalizations, registered producer signatures, MMR inclusion
 and consistency, and pinned-key checkpoint signatures. Every operation includes
 accepted and refused cases. Inputs, public synthetic keys and expected outcomes
@@ -32,6 +32,10 @@ MMR cases use the local position-committed MMR profile already implemented in
 `trace_verify._mmr`; this is separate from the per-batch tree and does not claim
 external MMR wire interoperability. Checkpoint cases independently pin the key
 instead of accepting the key named by a signed object as trusted configuration.
+Cases 029 and 030 give the checkpoint a `log_id` outside ASCII: the registry
+signs `\uXXXX` escapes, not RFC 8785's raw UTF-8 (`docs/mmr-checkpoint.md`).
+Cases 031 and 032 do the same with an ASCII `log_id` that ends in U+007F,
+which the registry also signs as an escape and RFC 8785 leaves as one byte.
 
 The ten multi-leaf cases use independent SHA-256 calculations for two-leaf
 and three-leaf trees, every leaf position, and tampered siblings.
