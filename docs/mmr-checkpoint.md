@@ -249,9 +249,6 @@ refresh the vectors and the revision named here together.
   commitment and no proof. `verify_consistency` accepts that case, but
   `verify_checkpoint_link` requires `mmr_size` to strictly increase. The registry adds
   a leaf per checkpoint, so it never emits one, and a chain that contains one is refused.
-- **A proof on a first checkpoint.** -02 refuses it. `verify_checkpoint_chain` does not
-  read the proof of a first checkpoint: it is outside the signed body and the registry
-  never emits one.
 - **No key-rotation statement.** CLL-02 §2 allows rotation by appending a statement
   signed by the old key that names the new key. The registry checkpoint JSON has no
   rotation statement, so `verify_checkpoint_link` refuses any `key_id` change as a
