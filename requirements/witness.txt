@@ -69,7 +69,7 @@ cbor2==6.3.0 \
     --hash=sha256:fd4d6b3533e966eec3fb33ce0f17e925fc09b512500ab7770867ebec7d7d5dc1 \
     --hash=sha256:fda2b6a74f73ce4d47a0252e726f6fb2dd30cb70ba39ded74979822d7fa1e1ce
     # via -r requirements/witness.in
-scitt-cose==0.8.0 \
-    --hash=sha256:a573e202a59d20dfa52c123e8586486037b481b1c1eb3aed140def019beda8e6 \
-    --hash=sha256:ca154ae2469ba7138ed8ad20a88cdb78dd57b40b7dbf804ef905d6c44be79563
+scitt-cose==0.8.1 \
+    --hash=sha256:475a8725c7f0bda260f6d53b793e511ec24099e443967fdf568d7c0015284bb5 \
+    --hash=sha256:cf5e0f50df2859012981d6839dc15761b9a9ca10839349e055710430f3ab0f9e
     # via -r requirements/witness.in
