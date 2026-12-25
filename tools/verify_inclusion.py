@@ -286,7 +286,7 @@ def verify_inclusion(
         return False
     if not isinstance(leaf_count, int) or isinstance(leaf_count, bool):
         return False
-    if leaf_index < 0 or leaf_count < 1 or leaf_index >= leaf_count:
+    if leaf_index < 0 or leaf_count < 1 or leaf_index >= leaf_count or leaf_count > 2**53 - 1:
         return False
 
     r = hashlib.sha256(
