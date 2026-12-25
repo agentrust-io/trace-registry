@@ -19,6 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 import check_append_only  # noqa: E402
+import validate_producers  # noqa: E402
 import validate_registry  # noqa: E402
 
 
@@ -88,6 +89,19 @@ class TestValidateRegistry(unittest.TestCase):
             _write_ndjson(Path(tmp) / "2026" / "06" / "12.ndjson", [e1, e2])
             self.assertEqual(self._run(Path(tmp)), 1)
 
+    def test_trailing_newline_in_a_patterned_field_fails(self):
+        # Python's $ also matches before a trailing newline, so a plain pattern
+        # search lets these through. An entry cannot be rewritten once appended.
+        for field, value in [
+            ("ts", "2026-06-12T18:09:41Z\n"),
+            ("merkle_root", "sha256:" + "ab" * 32 + "\n"),
+            ("batch_id", "2026-06-12-001\n"),
+        ]:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                bad = {**VALID_ENTRY, field: value}
+                _write_ndjson(Path(tmp) / "2026" / "06" / "12.ndjson", [bad])
+                self.assertEqual(self._run(Path(tmp)), 1)
+
     def test_producer_valid_formats_pass(self):
         valid_producers = [
             "cmcp-gateway/0.1.0",
@@ -130,6 +144,42 @@ class TestValidateRegistry(unittest.TestCase):
             bad = {**VALID_ENTRY, "merkle_root": "md5:" + "ab" * 16}
             _write_ndjson(Path(tmp) / "2026" / "06" / "12.ndjson", [bad])
             self.assertEqual(self._run(Path(tmp)), 1)
+
+
+class TestValidateProducers(unittest.TestCase):
+    def test_trailing_newline_in_active_since_fails(self):
+        source = json.loads(
+            (REPO_ROOT / "producers" / "cmcp-gateway-0.1.0.json").read_text(encoding="utf-8")
+        )
+        for value, expected in [(source["active_since"], 0), (source["active_since"] + "\n", 1)]:
+            with self.subTest(active_since=value), tempfile.TemporaryDirectory() as tmp:
+                key_file = Path(tmp) / "cmcp-gateway-0.1.0.json"
+                key_file.write_text(
+                    json.dumps({**source, "active_since": value}), encoding="utf-8"
+                )
+                self.assertEqual(validate_producers.main([tmp]), expected)
+
+
+class TestSchemaPatternsAreAnchored(unittest.TestCase):
+    """tools/schema_validation.py reads a pattern as a whole-string match."""
+
+    def test_every_pattern_starts_with_caret_and_ends_with_dollar(self):
+        def patterns(node):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key == "pattern" and isinstance(value, str):
+                        yield value
+                    else:
+                        yield from patterns(value)
+            elif isinstance(node, list):
+                for item in node:
+                    yield from patterns(item)
+
+        for name in ("registry-entry.schema.json", "producer-key.schema.json"):
+            schema = json.loads((REPO_ROOT / "schema" / name).read_text(encoding="utf-8"))
+            for pattern in patterns(schema):
+                with self.subTest(schema=name, pattern=pattern):
+                    self.assertTrue(pattern.startswith("^") and pattern.endswith("$"))
 
 
 class TestCheckAppendOnly(unittest.TestCase):

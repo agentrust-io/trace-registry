@@ -51,6 +51,16 @@ Two different things are versioned here and they move independently:
   `verifiable-agent-summit-demo/0.1.0` producer key files, now list
   `imransiddique@live.com`. Producer keys are unchanged.
 
+- **Registry and producer validators read a schema pattern as a whole-string
+  match.** `tools/validate_registry.py` and `tools/validate_producers.py` took
+  `jsonschema`'s default pattern search, and Python's `$` also matches just
+  before a trailing newline, so an entry whose `ts`, `merkle_root` or
+  `batch_id` ended in `\n` passed the CI gate. A registry entry cannot be
+  rewritten once it is appended, so a value that a stricter reader then
+  refuses would stay in the log. The validators now use
+  `tools/schema_validation.py`, and a test pins that every schema pattern is
+  anchored at both ends. The schemas themselves are unchanged.
+
 ## [0.4.3] - 2026-09-30
 
 - **Duplicate JSON members are refused.** The `trace-verify` CLI parsed the
