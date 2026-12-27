@@ -55,12 +55,13 @@ does not change the verifier's required key argument.
 
 The receipt is verified by the separately published `scitt-cose` library, not by
 importing the witness's service or asking its endpoint for a verdict.
-`requirements/witness.txt` pins `scitt-cose==0.3.0`. The packet was captured and
+`requirements/witness.txt` pins `scitt-cose==0.8.1`. The packet was captured and
 first verified under `0.2.2`; 0.3.0 reproduces the same checkpoint signing
 digest, entry hash, root, coordinates and four false limits from the same bytes,
 and it reports `iat` and unrecognised protected labels, so the neutral library
 now says this receipt carries no signed witness time rather than not looking for
-one. That implementation documents its receipt encoding as tracking a COSE
+one. 0.8.1 gives the same `trace-verify receipt` output for this packet as 0.4.2.
+That implementation documents its receipt encoding as tracking a COSE
 Merkle proof draft. This packet makes no final-RFC conformance claim.
 
 ## Exact binding and limits
