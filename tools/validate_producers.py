@@ -14,13 +14,12 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import jsonschema
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = REPO_ROOT / "schema" / "producer-key.schema.json"
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from schema_validation import FullMatchValidator  # noqa: E402
 from trace_verify._signature import validate_public_key_jwk  # noqa: E402
 from trace_verify._verify import loads_unique  # noqa: E402
 
@@ -30,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     producers_dir = Path(argv[0]) if argv else REPO_ROOT / "producers"
 
     schema = loads_unique(SCHEMA_PATH.read_text(encoding="utf-8"))
-    validator = jsonschema.Draft202012Validator(schema)
+    validator = FullMatchValidator(schema)
 
     key_files = sorted(producers_dir.glob("*.json"))
     if not key_files:

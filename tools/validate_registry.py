@@ -20,13 +20,12 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import jsonschema
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = REPO_ROOT / "schema" / "registry-entry.schema.json"
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from schema_validation import FullMatchValidator  # noqa: E402
 from trace_verify._verify import loads_unique  # noqa: E402
 
 
@@ -35,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     registry_dir = Path(argv[0]) if argv else REPO_ROOT / "registry"
 
     schema = loads_unique(SCHEMA_PATH.read_text(encoding="utf-8"))
-    validator = jsonschema.Draft202012Validator(schema)
+    validator = FullMatchValidator(schema)
 
     day_files = sorted(registry_dir.glob("**/*.ndjson"))
     if not day_files:
