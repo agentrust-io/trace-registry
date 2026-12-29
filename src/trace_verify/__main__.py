@@ -326,11 +326,11 @@ def _main_inclusion(argv: list[str] | None) -> int:
         if not isinstance(raw_path, list):
             raise ValueError("proof.audit_path must be a list")
         leaf_index = proof.get("leaf_index")
-        if type(leaf_index) is not int or leaf_index < 0:
-            raise ValueError("proof.leaf_index must be a non-negative integer")
+        if type(leaf_index) is not int or not 0 <= leaf_index < 2**53 - 1:
+            raise ValueError("proof.leaf_index must be an integer in 0..9007199254740990")
         leaf_count = entry.get("leaf_count")
-        if type(leaf_count) is not int or leaf_count < 1:
-            raise ValueError("entry.leaf_count must be a positive integer")
+        if type(leaf_count) is not int or not 1 <= leaf_count <= 2**53 - 1:
+            raise ValueError("entry.leaf_count must be an integer in 1..9007199254740991")
         audit_path = [decode_hash(h) for h in raw_path]
         merkle_root = decode_hash(entry.get("merkle_root"))
         ok = verify_inclusion(

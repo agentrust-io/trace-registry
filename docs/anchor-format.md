@@ -87,3 +87,16 @@ record. A failed legacy proof reports no established subject. Verifiers never
 use timestamps to infer a subject, extract an alternate object on failure, or
 try both objects. An explicit invalid marker or mismatch with the supplied file
 refuses. Checkpoint/batch-of-batches entries do not use this batch-only field.
+
+## Proposed portable inclusion-count bound
+
+The draft implementation follow-up to trace-spec#630 limits `leaf_count` to
+1 through 9007199254740991 and `leaf_index` to 0 through `leaf_count - 1`.
+This keeps the schema, installed verifier, standalone verifier and CLI within
+the same interoperable integer range. The schema does not describe proof
+indices; the verifier enforces their relation to the declared count.
+
+This is a proposed stricter acceptance rule pending the TRACE owner decision
+in https://github.com/agentrust-io/trace-spec/pull/630. Existing oversized entries
+would be refused by this candidate. It does not change leaf hashing, attest a
+registry entry, or allocate or reconstruct a tree of the declared size.
