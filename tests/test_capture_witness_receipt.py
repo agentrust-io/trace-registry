@@ -123,6 +123,31 @@ class CaptureTests(unittest.TestCase):
                 self.assertEqual(by_file[event["response_file"]]["sha256"], event["sha256"])
                 self.assertEqual(by_file[event["response_file"]]["url"], event["url"])
 
+    def test_new_profile_capture_records_independent_issuer_policy(self):
+        sample = json.loads((REPO_ROOT / "tests/fixtures/witness-190/sample.json").read_text())
+        cp = json.dumps(sample["checkpoint"]).encode()
+        response = json.dumps(sample["response"]).encode()
+        log_id = sample["expected_log_id"]
+        body_digest = cwr.vwr.signing_body_digest(cwr.vwr.signing_body(sample["checkpoint"])).hex()
+        routes = {BASE + "/checkpoints": (200, response),
+                  BASE + "/checkpoints/" + log_id: (200, response),
+                  BASE + "/v1/inclusion/" + body_digest: (200, response)}
+        issuer = sample["expected_witness_issuer"]
+        with tempfile.TemporaryDirectory() as tmp:
+            for index, configured in enumerate((None, "wrong", issuer)):
+                with self.subTest(configured=configured):
+                    out = Path(tmp) / str(index)
+                    code = cwr.capture(
+                        out=out, checkpoint_bytes=cp, witness_base=BASE,
+                        expected_log_id=log_id, registry_key=sample["registry_key"],
+                        witness_key=sample["witness_key"], expected_witness_issuer=configured,
+                        opener=_Transport(routes))
+                    verification = json.loads((out / "verification.json").read_text())
+                    manifest = json.loads((out / "capture-manifest.json").read_text())
+                    self.assertEqual(code, 0 if configured == issuer else 1)
+                    self.assertEqual(verification["verified"], configured == issuer)
+                    self.assertEqual(manifest.get("expected_witness_issuer"), configured)
+
     def test_the_two_witness_fields_stay_false_for_that_receipt(self):
         """The archived receipt carries no CWT iat and no signed grade.
 

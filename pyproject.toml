@@ -29,7 +29,9 @@ signature = []
 # The witness verifier needs COSE. Base trace-verify deliberately does not:
 # inclusion and chain verification are the common case, and a reader who
 # only wants those should not be made to install a CBOR stack for them.
-witness = ["cbor2>=5.5", "scitt-cose>=0.3.0"]
+# The #190 receipt profile uses Ed25519 (-19) and strict nested decoding;
+# 0.3.0 refused that algorithm. The reviewed CI lock is 0.8.1.
+witness = ["cbor2>=5.5", "scitt-cose>=0.8.1"]
 
 [project.scripts]
 trace-verify = "trace_verify.__main__:main"

@@ -1,0 +1,29 @@
+{
+  "source": "https://github.com/agentrust-io/trace-registry/issues/190",
+  "checkpoint": {
+    "v": 1,
+    "kind": "mmr_checkpoint",
+    "log_id": "local-test/v1",
+    "mmr_size": 1,
+    "root": "abababababababababababababababababababababababababababababababab",
+    "prev_size": 0,
+    "prev_root": "",
+    "key_id": "4cbd9c545bab99c1be4e47dc3d7df79ad5a3bb45c5fbd372e569374babb5d185",
+    "timestamp": "2026-12-28T00:00:00Z",
+    "signature": "6c41838cff8fb2b99885e7874d76898848fb739d65645025f6cab5a40a5f0757878692f52c5c3a9d2255e8cd51ff4f337d7d5a81d875176673b3f50485545203"
+  },
+  "response": {
+    "receipt_b64": "0oRYl6UBMhkBiwEPowF4HWRpZDp3ZWI6d2l0bmVzcy5sb2NhbC5leGFtcGxlAnhANmUwYzc5NzRiZmYzZjYxNThlNWNlMTFjYTE5YTAxMjYwMmQzOWNlNjdiMDcwY2M3ZDQ5MzFiZTkyN2VhYTE2NgYaazG5GARQZjFlZjU3Yjk4NDI3YjRjZjoAAQAAbW9ic2VydmVkLW9ubHmhGQGMoSCBRIMBAID2WEB7/SgS4fBIH8122N2hC0rqRxbBNUVHYGx5AHpH94oYjCxgwhifVy0nI/nIy+7d5WtWaOz5iaHqPiB1xhg18gEF",
+    "entry_hash": "6e0c7974bff3f6158e5ce11ca19a012602d39ce67b070cc7d4931be927eaa166",
+    "entry_hash_scheme": "legacy",
+    "leaf_index": 0,
+    "tree_size": 1,
+    "grade": "observed-only",
+    "continuity_grade": "first-seen",
+    "public_log": null
+  },
+  "registry_key": "4cbd9c545bab99c1be4e47dc3d7df79ad5a3bb45c5fbd372e569374babb5d185",
+  "witness_key": "9d1e2e94ffe5887e15b36f6ab745523c7cd2c2d20aae633a2067258dc046ce06",
+  "expected_log_id": "local-test/v1",
+  "expected_witness_issuer": "did:web:witness.local.example"
+}

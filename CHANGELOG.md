@@ -12,6 +12,16 @@ Two different things are versioned here and they move independently:
 
 ## Unreleased
 
+- **Accept the coordinated JSON-checkpoint witness receipt profile (#190).**
+  Ed25519 (-19) requires signed `kid`, `iss` and `sub`; validate them against
+  the configured witness key, caller-supplied issuer and computed entry hash.
+  Legacy -8 receipts may omit these fields but validate any present. Unknown
+  headers/claims, malformed encodings and mismatches remain refused. Receipt CLI
+  and capture accept `--expected-witness-issuer`; witness extra now requires
+  scitt-cose >=0.8.1 (the hash-locked CI version). Existing archived receipts and
+  registry anchor proofs are unchanged. The `observed-only` grade does not
+  establish registry continuity.
+
 - Bound a signed witness `iat` by the verifier's clock instead of 30 days after
   the checkpoint. `iat` must be at or after the checkpoint timestamp and at most
   300 seconds past the verifier's current time (`verify()` takes an injectable

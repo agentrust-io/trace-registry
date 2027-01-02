@@ -231,12 +231,8 @@ class SignedReceiptMetadataTests(unittest.TestCase):
                 result = self.mint({1: -8, 395: 1, 15: claims})
                 self.assertFalse(result['verified'], result)
 
-    def test_registered_cwt_claim_beside_iat_is_refused_as_unreviewed(self):
-        # iss is the claim the witness expects to add next. Refusing it is the
-        # agreed profile, so the message has to say so rather than read as a
-        # malformed-receipt error, which is what would send the debugging to
-        # the wrong side of the wire.
-        result = self.mint({1: -8, 395: 1, 15: {6: 1788914655, 1: 'witness.example'}})
+    def test_unreviewed_cwt_claim_beside_iat_is_refused(self):
+        result = self.mint({1: -8, 395: 1, 15: {6: 1788914655, 4: 'not-in-profile'}})
         self.assertFalse(result['verified'], result)
         self.assertIn('unreviewed CWT claims', result['error'])
         self.assertIn('LIMITATIONS.md', result['error'])

@@ -45,31 +45,22 @@ def load_json(path):
 
 
 
-# COSE protected-header labels this adapter accepts. alg and vds are the
-# stage-1 profile. 15 is the CWT Claims map (RFC 9597 s2), carrying 6, iat
-# (RFC 8392 s3.1.6), the witness clock at registration. -65537 is private
-# use: a witness may put its grade there, and a private-use label has no
-# registered meaning, so it is read as an opaque string and only counts
-# once it agrees with the grade the response reports. Anything else is
-# refused rather than ignored: unreviewed signed metadata is not neutral.
-# Duplicate labels collapse in the CBOR decoder rather than raising; that is
-# tolerable here only because these bytes are inside the witness signature.
+# The reviewed JSON-checkpoint receipt profile (#190). Legacy -8 is kept
+# for issued receipts; -19 (Ed25519) requires the three identity fields.
+# Both use the same witness key and RFC 9162 inclusion proof. Unknown signed
+# headers/claims remain refused. strict_decode() checks the outer message and
+# nested protected header for duplicate/colliding keys and non-minimal encodings
+# before read_protected() sees a decoded map.
+COSE_KID = 4
 CWT_CLAIMS = 15
+CWT_ISS = 1
+CWT_SUB = 2
 CWT_IAT = 6
 PRIVATE_GRADE = -65537
-ALLOWED_PROTECTED = {1, 395, CWT_CLAIMS, PRIVATE_GRADE}
-# -65537 is provisional and sits in the private-use range by bilateral
-# agreement with the witness operator, not by registration. A third
-# implementer must not read it as standard: if a registered label is ever
-# assigned for a grade, this value moves and the change is coordinated.
-#
-# RFC 9597's CWT claims map is general, so the claims this adapter accepts
-# are a profile rather than a property of the format. Refusing an unreviewed
-# claim is the rule the protected header already follows one layer out, and
-# it means a witness adding iss, sub or any other registered claim is a
-# coordinated change rather than an outage. LIMITATIONS.md states the set so
-# both sides can cite it.
-ACCEPTED_CWT_CLAIMS = {CWT_IAT}
+ALLOWED_PROTECTED = {1, COSE_KID, 395, CWT_CLAIMS, PRIVATE_GRADE}
+ACCEPTED_CWT_CLAIMS = {CWT_ISS, CWT_SUB, CWT_IAT}
+# -65537 is provisional, chosen by bilateral agreement with the witness
+# operator, not by registration. Its value remains an opaque string.
 # A witness cannot register a checkpoint before that checkpoint existed, so
 # the checkpoint's own timestamp is a real lower bound on a signed iat rather
 # than a heuristic. The upper bound is the verifier's own clock: a witness
@@ -80,7 +71,8 @@ ACCEPTED_CWT_CLAIMS = {CWT_IAT}
 CLOCK_SKEW_SECONDS = 300
 
 
-def read_protected(protected, decode, *, checkpoint_epoch, now=time.time):
+def read_protected(protected, decode, *, checkpoint_epoch, now=time.time,
+                   witness_key=None, entry_hash=None, expected_witness_issuer=None):
     """Return (iat, grade) from the protected header, refusing anything else.
 
     now is a callable returning the verifier's current time in epoch seconds;
@@ -91,12 +83,24 @@ def read_protected(protected, decode, *, checkpoint_epoch, now=time.time):
     headers = decode(protected)
     if not isinstance(headers, dict):
         raise ValueError('receipt protected header must decode to a map')
-    if headers.get(1) != -8 or headers.get(395) != 1:
+    alg = headers.get(1)
+    vds = headers.get(395)
+    if type(alg) is not int or alg not in (-8, -19) or type(vds) is not int or vds != 1:
         raise ValueError('unsupported receipt algorithm or verifiable data structure')
     unknown = set(headers) - ALLOWED_PROTECTED
     if unknown:
         raise ValueError('unreviewed signed receipt headers: ' + ', '.join(map(str, sorted(unknown, key=str))))
+    if alg == -19 and COSE_KID not in headers:
+        raise ValueError('Ed25519 (-19) receipt must carry kid')
+    if COSE_KID in headers:
+        kid = headers[COSE_KID]
+        expected_kid = (hashlib.sha256(bytes.fromhex(witness_key)).hexdigest()[:16].encode('ascii')
+                        if witness_key is not None else None)
+        if type(kid) is not bytes or kid != expected_kid:
+            raise ValueError('receipt kid does not match configured witness key')
     iat = None
+    if alg == -19 and CWT_CLAIMS not in headers:
+        raise ValueError('Ed25519 (-19) receipt must carry CWT iss and sub')
     if CWT_CLAIMS in headers:
         claims = headers[CWT_CLAIMS]
         if not isinstance(claims, dict):
@@ -106,7 +110,17 @@ def read_protected(protected, decode, *, checkpoint_epoch, now=time.time):
         unreviewed = set(claims) - ACCEPTED_CWT_CLAIMS
         if unreviewed:
             raise ValueError('unreviewed CWT claims: ' + ', '.join(map(str, sorted(unreviewed, key=str)))
-                             + '; the accepted set is exactly {iat} by agreement, see LIMITATIONS.md')
+                             + '; accepted claims are iss, sub and iat, see LIMITATIONS.md')
+        if alg == -19 and not {CWT_ISS, CWT_SUB} <= claims.keys():
+            raise ValueError('Ed25519 (-19) receipt must carry CWT iss and sub')
+        if CWT_ISS in claims:
+            issuer = claims[CWT_ISS]
+            if type(issuer) is not str or not issuer or issuer != expected_witness_issuer:
+                raise ValueError('receipt iss does not match configured witness issuer')
+        if CWT_SUB in claims:
+            subject = claims[CWT_SUB]
+            if type(subject) is not str or entry_hash is None or subject != entry_hash:
+                raise ValueError('receipt sub does not match checkpoint entry hash')
         iat = claims[CWT_IAT]
         if type(iat) is not int or iat <= 0:
             raise ValueError('CWT iat must be a positive integer')
@@ -132,7 +146,14 @@ def signing_body_digest(body):
     return hashlib.sha256(encoded.encode()).digest()
 
 
-def verify(checkpoint, response, *, registry_key, witness_key, expected_log_id, now=time.time):
+def verify(checkpoint, response, *, registry_key, witness_key, expected_log_id,
+           expected_witness_issuer=None, now=time.time):
+    """Verify a JSON-checkpoint receipt against independently supplied policy.
+
+    Legacy receipts may omit identity fields. If a signed issuer is present it
+    must match the caller's non-empty expected_witness_issuer; -19 requires it.
+    No identity, key, clock or trust policy is discovered from the receipt.
+    """
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -179,6 +200,10 @@ def verify(checkpoint, response, *, registry_key, witness_key, expected_log_id, 
             or any(c not in '0123456789abcdef' for c in witness_key)
         ):
             raise ValueError('invalid lowercase hex witness_key')
+        if expected_witness_issuer is not None and (
+            type(expected_witness_issuer) is not str or not expected_witness_issuer
+        ):
+            raise ValueError('expected_witness_issuer must be a non-empty text string')
         if body['log_id'] != expected_log_id or body['key_id'] != registry_key:
             raise ValueError('checkpoint does not match supplied registry identity policy')
         checks['registry_identity'] = True
@@ -212,8 +237,11 @@ def verify(checkpoint, response, *, registry_key, witness_key, expected_log_id, 
         protected, unprotected, payload, signature = envelope
         if payload is not None:
             raise ValueError('unsupported receipt protected headers or attached payload')
-        signed_iat, signed_grade = read_protected(protected, cbor2.loads, checkpoint_epoch=checkpoint_epoch,
-                                                   now=now)
+        signed_iat, signed_grade = read_protected(
+            protected, cbor2.loads, checkpoint_epoch=checkpoint_epoch, now=now,
+            witness_key=witness_key, entry_hash=entry_hash,
+            expected_witness_issuer=expected_witness_issuer,
+        )
         if set(unprotected) != {396} or set(unprotected[396]) != {-1} or len(unprotected[396][-1]) != 1:
             raise ValueError('expected exactly one inclusion proof')
         checks['receipt_profile'] = True
