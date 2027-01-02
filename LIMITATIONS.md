@@ -103,8 +103,10 @@ before it signs, and both of its receipts carry a signed `mmr-verified` equal to
 response reports. That is that witness's own statement about what it did, to be read with the
 limits the packet lists. It does not change what the Action State receipt carries.
 
-The grade this registry should expect from the Action State witness is `countersigned-observed`,
-and it is the honest one.
+The Action State witness originally reported `countersigned-observed`.
+Since its December 2026 profile change, the grade for the same foreign-accumulator
+observation is `observed-only` (see [#190](https://github.com/agentrust-io/trace-registry/issues/190)).
+These are grades reported by the witness, not registry continuity or stronger proof.
 `trace-registry/v1` is enrolled with that witness as a foreign accumulator: the witness observes,
 timestamps and countersigns the checkpoint bytes it is sent, and does not verify this log's own
 consistency proofs, so it does not check that a checkpoint extends the one before it. Consistency
@@ -116,18 +118,47 @@ end, and says nothing about what this registry's receipts carry. Confirmed with 
 September 12, 2026. Neither grade is a registered term, and the verifier reads the label as a
 string.
 
-Two properties of that reading are agreements with the witness operator rather than properties
-of COSE or of RFC 9597, and are recorded here so either side can cite them. The accepted CWT
-claim set is exactly `iat`: RFC 9597's claims map is general, so a witness adding `iss`, `sub`
-or any other registered claim is refused as unreviewed until this line changes, which makes it
-a coordinated change rather than an outage. And the grade label `-65537` is provisional, chosen
-from the private-use range by bilateral agreement rather than registered; a third implementer
-must not read it as standard, and if a registered label is assigned the value moves under a
-migration note sent before the change. A signed `iat` is also required to fall between the
-checkpoint's own timestamp and the verifier's current time plus 300 seconds of clock skew. A
-witness cannot have registered a checkpoint that did not yet exist, and it cannot have stamped
-a time still in the verifier's future; there is no upper bound relative to the checkpoint, so a
-witness that joins later can countersign an older checkpoint.
+### JSON-checkpoint receipt profile: January 2027 coordination (#190)
+
+The accepted signed metadata set is a bilateral profile, not the set of fields
+COSE or RFC 9597 permits in general. The protected header accepts only `alg` (1),
+`kid` (4), `vds` (395, value 1), CWT claims (15) and the private-use grade
+(-65537). CWT claims, if present, must carry `iat` (6); the only other accepted
+claims are `iss` (1) and `sub` (2). For fully specified Ed25519 (`alg=-19`),
+`kid`, `iss` and `sub` are required. Legacy `alg=-8` receipts may omit the
+identity fields; any that are present must pass exactly the same checks.
+
+- `kid` is the first 16 lowercase hexadecimal characters of SHA-256 over the
+  configured raw witness public key, encoded as a CBOR byte string of 16 ASCII
+  bytes (not text and not the raw eight digest bytes).
+- `sub` is the lowercase 64-character hex entry hash, a CBOR text string, derived
+  from the checkpoint signing-body digest for this JSON route.
+- `iss` is the exact caller-configured non-empty issuer string, a CBOR text string.
+  A receipt carrying it is refused if the caller supplied none. For the Action
+  State witness, the operator confirmed `did:web:witness.agentactioncapsule.org`;
+  the verifier never discovers trusted identity from a receipt or DID document.
+  Supply `--expected-witness-issuer` to the receipt CLI or capture tool,
+  or `expected_witness_issuer` to the Python API.
+
+The original checkpoint and inclusion proof checks stay in force. This is a
+JSON-checkpoint profile, not support for COSE checkpoint continuity labels,
+general CWT claims, key discovery, or a new anchor format. Any other protected
+header or claim is refused; the same strict COSE decoding rules apply.
+For key rotation, archive the independently accepted old public key alongside
+the issued receipt; a new key has a new derived `kid` and does not authenticate
+the old signature. The issuer does not change with that witness's key rotation.
+The older archived receipts still verify with their existing pins and without
+an issuer argument. The witness extra requires scitt-cose 0.8.1 or later for
+the reviewed algorithm and decoding support.
+
+The grade label `-65537` remains provisional, chosen from the private-use range
+by bilateral agreement rather than registered. Its value is still opaque and
+counts as bound only if it equals the response's reported grade. A signed
+`iat` must fall between the checkpoint timestamp and the verifier's current
+time plus 300 seconds of skew. A witness cannot register a checkpoint that did
+not yet exist or stamp a future time, but may countersign an older checkpoint
+later. Neither the grade nor the timestamp establishes continuity, freshness
+of a registry head, or independent key discovery.
 
 ## What is in the log today
 

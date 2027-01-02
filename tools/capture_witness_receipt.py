@@ -378,7 +378,8 @@ def checkpoint_from_registry_entry(path, batch_id=None):
 
 def capture(*, out, witness_base, expected_log_id, registry_key, witness_key,
             checkpoint_path=None, checkpoint_bytes=None, did_url=None,
-            source_commit=None, source_path=None, timeout=30, opener=None):
+            source_commit=None, source_path=None, timeout=30, opener=None,
+            expected_witness_issuer=None):
     if (checkpoint_path is None) == (checkpoint_bytes is None):
         raise SystemExit('error: pass exactly one of checkpoint_path or checkpoint_bytes')
     if checkpoint_bytes is None:
@@ -447,7 +448,8 @@ def capture(*, out, witness_base, expected_log_id, registry_key, witness_key,
         try:
             verification = vwr.verify(checkpoint, vwr.load_json(out / POST_FILENAME),
                                       registry_key=registry_key, witness_key=witness_key,
-                                      expected_log_id=expected_log_id)
+                                      expected_log_id=expected_log_id,
+                                      expected_witness_issuer=expected_witness_issuer)
         except Exception as exc:  # a malformed response is a result, not a crash
             verification = {'verified': False, 'error': type(exc).__name__ + ': ' + str(exc)}
 
@@ -463,6 +465,9 @@ def capture(*, out, witness_base, expected_log_id, registry_key, witness_key,
         'receipt_bytes_identical_across_responses': identical,
         'events': events,
     }
+
+    if expected_witness_issuer is not None:
+        manifest['expected_witness_issuer'] = expected_witness_issuer
 
     (out / VERIFICATION_FILENAME).write_bytes((json.dumps(verification, indent=2) + '\n').encode())
     (out / MANIFEST_FILENAME).write_bytes((json.dumps(manifest, indent=2) + '\n').encode())
@@ -496,6 +501,8 @@ def main(argv=None):
                         help='independently accepted raw Ed25519 public key, hex')
     parser.add_argument('--witness-key', required=True,
                         help='independently accepted raw Ed25519 public key, hex')
+    parser.add_argument('--expected-witness-issuer',
+                        help='independently accepted issuer (required when receipt carries iss)')
     parser.add_argument('--did-url', help='witness DID document to record alongside the capture')
     parser.add_argument('--source-commit', help='registry commit the checkpoint came from')
     parser.add_argument('--source-path', help='registry path the checkpoint came from')
@@ -520,6 +527,7 @@ def main(argv=None):
                        out=Path(args.out),
                        witness_base=args.witness_base, expected_log_id=args.expected_log_id,
                        registry_key=args.registry_key, witness_key=args.witness_key,
+                       expected_witness_issuer=args.expected_witness_issuer,
                        did_url=args.did_url, source_commit=args.source_commit,
                        source_path=source_path, timeout=args.timeout)
     except (OSError, ValueError) as exc:

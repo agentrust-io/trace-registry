@@ -564,6 +564,8 @@ def _main_receipt(argv: list[str]) -> int:
                    help="independently accepted raw Ed25519 witness key, hex")
     p.add_argument("--expected-log-id", required=True, metavar="ID",
                    help="the log id the checkpoint must name, e.g. trace-registry/v1")
+    p.add_argument("--expected-witness-issuer", metavar="ISS",
+                   help="independently accepted issuer (required when receipt carries iss)")
     args = p.parse_args(argv)
 
     try:
@@ -584,6 +586,7 @@ def _main_receipt(argv: list[str]) -> int:
             registry_key=args.registry_key,
             witness_key=args.witness_key,
             expected_log_id=args.expected_log_id,
+            expected_witness_issuer=args.expected_witness_issuer,
         )
     except Exception as exc:  # noqa: BLE001 - reported to the caller, not swallowed
         result = {"verified": False, "error": f"{type(exc).__name__}: {exc}"}

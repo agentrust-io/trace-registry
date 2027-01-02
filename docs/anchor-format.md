@@ -87,3 +87,13 @@ record. A failed legacy proof reports no established subject. Verifiers never
 use timestamps to infer a subject, extract an alternate object on failure, or
 try both objects. An explicit invalid marker or mismatch with the supplied file
 refuses. Checkpoint/batch-of-batches entries do not use this batch-only field.
+
+
+## Offline witness receipts (January 2027 adapter profile, #190)
+
+The JSON-checkpoint receipt adapter now accepts the coordinated Ed25519 -19
+profile with strict signed identity checks, while retaining issued -8 receipts.
+This is an additive witness-receipt profile, not a change to registry-anchor-v1,
+the entry hash, inclusion proofs or checkpoint signing-body bytes. See
+[LIMITATIONS.md](../LIMITATIONS.md) for the exact header/claim rules and
+independent key/issuer policy.

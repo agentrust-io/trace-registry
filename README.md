@@ -217,7 +217,12 @@ trace-verify receipt \
 
 Both keys are arguments and neither is ever fetched. A receipt verified under a
 key the receipt itself named would prove nothing about who signed it, so you
-pin the keys you accept and the command refuses anything else.
+pin the keys you accept and the command refuses anything else. For receipts
+carrying the coordinated issuer claim, supply the independently accepted
+`--expected-witness-issuer ISS` (also available in the capture tool). New -19
+receipts require the signed key identifier, issuer and checkpoint entry hash;
+older -8 receipts without these fields still verify. See the
+[JSON-checkpoint receipt profile](LIMITATIONS.md).
 
 Nothing above requires trusting us. The verifier is a small package you can
 audit, the anchor construction is specified in
